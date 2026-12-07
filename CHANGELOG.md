@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The engine is published to npm as `@abracadabrala/moot`; other MCP clients can start it with
+  `npx -y @abracadabrala/moot mcp`, and `npm install -g @abracadabrala/moot` installs the optional
+  `moot` command. The Claude Code plugin keeps shipping the engine inside the plugin.
+
 ## [0.1.2] - 2026-12-07
 
 ### Changed

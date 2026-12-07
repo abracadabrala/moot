@@ -36,7 +36,9 @@ interface MarketplaceManifest {
 }
 
 interface PackageManifest {
+  name?: string;
   version?: string;
+  publishConfig?: { access?: unknown };
   bin?: Record<string, unknown>;
   files?: string[];
   scripts?: Record<string, unknown>;
@@ -129,6 +131,8 @@ test('plugin and marketplace manifests describe the moot skill and MCP server', 
 test('package.json ships the built CLI and the skill', async () => {
   const pkg = await readJson<PackageManifest>(path.join(repoRootDir(), 'package.json'));
 
+  expect(pkg.name).toBe('@abracadabrala/moot');
+  expect(pkg.publishConfig?.access).toBe('public');
   expect(pkg.bin?.moot).toBeTruthy();
   expect(pkg.files).toEqual(
     expect.arrayContaining(['dist', 'bin', 'skills', 'THIRD_PARTY_NOTICES.md']),

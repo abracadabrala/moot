@@ -45,8 +45,21 @@ at its timeout. Any other write failure, such as a full disk, prints one
 
 `moot mcp` speaks stdio MCP through the official `@modelcontextprotocol/sdk`. Only protocol
 frames reach stdout, so a desktop client launches it as a subprocess. The Claude Code plugin
-registers the server already. For a client that takes a JSON server map, point it at the engine
-inside the installed plugin, or at `bin/moot` in a clone:
+registers the server already. For a client that takes a JSON server map, start the engine from
+npm:
+
+```json
+{
+  "mcpServers": {
+    "moot": {
+      "command": "npx",
+      "args": ["-y", "@abracadabrala/moot", "mcp"]
+    }
+  }
+}
+```
+
+Or point it at the engine inside the installed plugin, or at `bin/moot` in a clone:
 
 ```json
 {

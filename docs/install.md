@@ -4,8 +4,22 @@ Other MCP clients, Codex, a skills folder without MCP, and the optional `moot` c
 
 ## Other MCP clients
 
-Claude Desktop and other clients that take a `mcpServers` map start the engine that ships inside
-the installed plugin:
+The engine is on npm as `@abracadabrala/moot`, and `npx` downloads and caches it on first start.
+Claude Desktop and other clients that take a `mcpServers` map start it with:
+
+```json
+{
+  "mcpServers": {
+    "moot": {
+      "command": "npx",
+      "args": ["-y", "@abracadabrala/moot", "mcp"]
+    }
+  }
+}
+```
+
+The Claude Code plugin ships its own copy and starts it directly, so plugin users need no npm.
+Without npm, point the client at the engine inside the installed plugin instead:
 
 ```json
 {
@@ -27,16 +41,18 @@ Set `MOOT_HOME` in the client's environment block if the room data root should d
 For Codex, the official MCP documentation confirms the CLI form and the TOML form:
 
 ```sh
-codex mcp add moot -- /path/to/moot/skills/moot/scripts/moot mcp
+codex mcp add moot -- npx -y @abracadabrala/moot mcp
 ```
 
 ```toml
 [mcp_servers.moot]
-command = "/path/to/moot/skills/moot/scripts/moot"
-args = ["mcp"]
+command = "npx"
+args = ["-y", "@abracadabrala/moot", "mcp"]
 ```
 
-With a clone, replace the command with `<clone>/bin/moot`.
+To use the engine inside the installed plugin or a built clone instead, pass
+`/path/to/moot/skills/moot/scripts/moot mcp` to `codex mcp add`, or set `command` to that launcher
+with `args = ["mcp"]` in the TOML; with a clone, use `<clone>/bin/moot`.
 
 ## An agent with a skills folder but no MCP
 
@@ -52,8 +68,14 @@ skill teaches the same protocol, and its long-wait step runs the bundled engine:
 
 ## Optional: the `moot` command
 
-The `moot` command is for people, and it is a second front end for agents that have no MCP. The
-plugin ships its launcher:
+The `moot` command is for people, and it is a second front end for agents that have no MCP.
+Install it from npm:
+
+```sh
+npm install -g @abracadabrala/moot
+```
+
+The Claude Code plugin ships its launcher, so a plugin install needs no npm:
 
 ```sh
 /path/to/moot/skills/moot/scripts/moot status

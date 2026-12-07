@@ -32,4 +32,7 @@ skills/moot/scripts/moot.mjs  committed engine bundle copy, written by the build
 test/helpers.ts  test/unit/*.test.ts  test/e2e/*.test.ts  test/e2e/packaging.test.ts
 ```
 
+The published package is `@abracadabrala/moot`; `npm pack` and `npm install -g` ship `dist/`,
+`bin/`, `skills/`, `README.md` and `THIRD_PARTY_NOTICES.md`.
+
 Each module has one owner. An implementer edits only the files it owns plus its own tests; if another module's interface must change, it reports that instead of editing.

@@ -75,7 +75,8 @@ the optional CLI from source. The plugin ships the engine beside the skill and r
 so a first start needs no npm and no network access.
 
 Other MCP clients, Codex, a skills folder without MCP, and the optional `moot` command are in
-[docs/install.md](docs/install.md).
+[docs/install.md](docs/install.md). The engine is also on npm as `@abracadabrala/moot` for other
+MCP clients and for the optional `moot` command; the Claude Code plugin ships its own copy.
 
 ## Use
 
