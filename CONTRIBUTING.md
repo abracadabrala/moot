@@ -12,11 +12,14 @@ short file map and hard-rule guide.
   ones already agreed); the code and the document must not drift apart silently.
 - **Conventional Commits.** Examples: `feat: add moot show`, `fix(watcher): drop stale pids on
   patrol`, `docs: explain the hard stop`, `test: cover snapshot drift`, `chore: bump biome`.
-- **SemVer.** Before 1.0, a patch is bug fixes only and changes no interface; a minor carries new
-  features and every breaking change, including CLI flags or output, MCP tool fields, error
-  codes, the room format on disk, and the skill text. There is no major version before 1.0.
-  Pre-releases such as `0.2.0-rc.1` exist only when other people need to try a build. `1.0.0` is
-  the promise that the interface is stable. The changelog follows Keep a Changelog.
+- **SemVer.** Before 1.0, a patch carries bug fixes and every change that leaves the room
+  protocol as it was: packaging and distribution (including how the engine is started),
+  documentation, tests, and the wording of the skill and the rules cards. A minor carries a new
+  capability or a change to what a caller sends or receives: CLI flags and output, MCP tool
+  fields, error codes, room events, and the room format on disk. There is no major version
+  before 1.0. Pre-releases such as `0.2.0-rc.1` exist only when other people need to try a
+  build. `1.0.0` is the promise that the interface is stable. The changelog follows Keep a
+  Changelog.
 - Node.js 20 or newer and pnpm.
 
 ## Set up
