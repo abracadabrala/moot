@@ -6,6 +6,13 @@ These files are the contract every implementer works against. The original RFC-0
 
 These files keep the section numbers of the single design document they replace, so a code comment that says DESIGN 4.1 means [04-conventions.md](design/04-conventions.md), subsection 4.1.
 
+## User documentation
+
+- [install.md](install.md) — installing Moot: other MCP clients, Codex, a skills folder, the optional `moot` command.
+- [usage.md](usage.md) — the CLI walkthrough, how a room works, verification and the hard stop.
+- [reference.md](reference.md) — command reference, MCP setup, configuration.
+- [architecture.md](architecture.md) — non-normative overview with diagrams.
+
 ## How to read this document
 
 | Task | Sections |

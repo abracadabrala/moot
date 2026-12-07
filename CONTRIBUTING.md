@@ -44,14 +44,24 @@ Format with `pnpm format`.
 ## Releasing
 
 `pnpm run check:version` fails unless `package.json` and `.claude-plugin/plugin.json` carry the
-same valid version and the changelog matches the tag state: an untagged `HEAD` needs a
-`## [Unreleased]` section, and a tagged `HEAD` needs a top released section
-`## [<version>] - YYYY-MM-DD`.
+same valid version, every engine start the plugin or the skill triggers pins that same version as
+`@abracadabrala/moot@<version>` (the plugin's `mcpServers.moot.args`, `skills/moot/SKILL.md`,
+`docs/design/11-static-texts.md` and `src/core/rules.ts`), and the changelog matches the tag state:
+an untagged `HEAD` needs a `## [Unreleased]` section, and a tagged `HEAD` needs a top released
+section `## [<version>] - YYYY-MM-DD`.
 
 `pnpm release <version>` refuses an invalid or lower version, an existing `v<version>` tag, and a
-dirty working tree. It rewrites both manifests and moves `Unreleased` into the dated section, runs
-`lint`, `typecheck`, `test` and `check:version`, then commits the three files and
-creates the annotated tag `v<version>`. It never pushes; push the commit and the tag yourself.
+dirty working tree. It rewrites both manifests, repins the engine version in those four places,
+moves `Unreleased` into the dated section, runs `lint`, `typecheck`, `test` and `check:version`,
+then commits the six files and creates the annotated tag `v<version>`. It never pushes or
+publishes. After it prints the tag, push `main` and the tag, then publish the package yourself:
+
+```sh
+npm publish --access public
+```
+
+Publishing needs an npm login and 2FA. `prepack` builds `dist/` and `bin/` into the package; the
+repository itself commits no generated engine.
 
 The plugin's `version` field in `.claude-plugin/plugin.json` is what makes an update reach users.
 A release that does not change it leaves every installed copy on the cached version.
@@ -68,7 +78,7 @@ A release that does not change it leaves every installed copy on the cached vers
    not write a second implementation of the protocol.
 4. Add tests. Cover the happy path and at least one failure code; e2e tests should exercise the
    built binary when process behavior matters.
-5. Add the command to the reference table in `README.md`, and update the
+5. Add the command to the reference table in [docs/reference.md](docs/reference.md), and update the
    [design contract](docs/README.md) if the contract changes.
 6. Add a line under `Unreleased` in `CHANGELOG.md`.
 

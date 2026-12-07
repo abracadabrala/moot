@@ -12,8 +12,8 @@
       "!**/dist",
       "!**/bin",
       "!**/coverage",
-      "!**/skills/moot/scripts/moot.mjs",
-      "!**/*.md"
+      "!**/*.md",
+      "!**/assets/brand/*.svg"
     ]
   },
   "formatter": {

@@ -4,11 +4,12 @@
   "description": "Ephemeral collaboration rooms for local AI agents: threaded messages, intermediate files, cross-verification and an engine-issued hard stop. Ships the moot skill.",
   "author": { "name": "abracadabrala" },
   "license": "MIT",
+  "icon": "./assets/brand/icon-light-512.png",
   "keywords": ["multi-agent", "collaboration", "mcp", "skill", "git"],
   "mcpServers": {
     "moot": {
-      "command": "${CLAUDE_PLUGIN_ROOT}/skills/moot/scripts/moot",
-      "args": ["mcp"]
+      "command": "npx",
+      "args": ["-y", "@abracadabrala/moot@0.1.0", "mcp"]
     }
   }
 }

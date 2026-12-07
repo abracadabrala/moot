@@ -184,7 +184,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
   for (const line of specLines(spec)) io.out(line);
   for (const line of rulesCard(
     { room: created.id, agent, cursor, status: created.status },
-    io.mcp,
+    io.mcpCard === true,
   )) {
     io.out(line);
   }

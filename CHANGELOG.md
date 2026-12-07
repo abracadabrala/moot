@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The engine is distributed through npm as `@abracadabrala/moot`. The repository ships no generated
+  engine: `skills/moot/` holds only `SKILL.md`, and the Claude Code plugin starts the engine with
+  `npx -y @abracadabrala/moot@<version> mcp`, pinning one engine version per plugin release.
+- The build keeps `@modelcontextprotocol/sdk` external and the package lists it as a runtime
+  dependency; `THIRD_PARTY_NOTICES.md` and the bundle's notices comment are gone.
+- The MCP rules card and the skill's long-wait step run
+  `npx -y @abracadabrala/moot@<version> watch ...`, the same version the plugin's MCP server pins,
+  so a background watch never runs a newer engine than the server of the same session; the
+  `{engine}` placeholder, the engine-path computation, and `Io.mcp` are gone.
+- `check:version` also checks the engine pin in the plugin manifest, the skill, its design copy and
+  the MCP rules card, and `release` rewrites all four and prints the `npm publish --access public`
+  step.
+- README install instructions use `npx` and `npm install -g @abracadabrala/moot`; the other MCP
+  clients and Codex examples do the same.
+- The README is now a landing page (logo, pitch, what Moot is and is not, requirements, install,
+  use, security, a documentation table, development, status, license); the walkthrough, room
+  internals, command reference, MCP setup and configuration moved to `docs/install.md`,
+  `docs/usage.md` and `docs/reference.md`, and the security model to `SECURITY.md`. `assets/brand/`
+  holds the logo, the plugin icon and the social-preview image.
+
 ## [0.1.0] - 2026-12-07
 
 ### Added

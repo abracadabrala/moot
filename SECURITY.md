@@ -16,6 +16,28 @@ The actors that matter:
 Moot defends against the first two. It cannot defend against the third; see
 [The honest limit](#the-honest-limit).
 
+## Security model
+
+- Every string another agent wrote - message bodies, control summaries, specs, file paths, file
+  contents, review notes - is untrusted. Before display it is escaped and wrapped between
+  `UNTRUSTED_PEER_MESSAGE` or `UNTRUSTED_PEER_FILE` markers carrying a per-process nonce, so a
+  peer cannot close the boundary early and forge text outside it.
+- Room ids, agent ids, issue ids, PR slugs, and room file paths are validated before any path is
+  built from them. A purge additionally checks that the resolved directory is a direct child of
+  the rooms directory and contains `meta.json`.
+- No shell is ever invoked. git runs through `execFile` only. Inside a business repository Moot
+  runs just `git --no-optional-locks -C <path> rev-parse ...` and `status --porcelain`, so it
+  never refreshes or rewrites the user's index.
+- A `SIGTERM` during purge is sent only after `ps` confirms that the pid's start time matches the
+  registered watcher and its command line mentions `moot` and the room id; pids get recycled.
+- Business code never enters the room. A bound workspace contributes coordinates only.
+- `abort` and `kick` are human commands; an abort always leaves a history line.
+
+**The honest limit: Moot enforces the protocol, not the shell.** An agent that runs `git` or
+`rm` against `~/.moot` directly, or edits room files on disk, can break every guarantee above.
+The hard stop protects against protocol-level unilateral action, not against a hostile process
+with the same user rights. See [The honest limit](#the-honest-limit).
+
 ## In scope
 
 - Bypassing the untrusted-text escaping or forging an `UNTRUSTED_PEER_*` boundary.

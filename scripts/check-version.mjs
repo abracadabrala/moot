@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Checks that package.json and .claude-plugin/plugin.json carry the same valid
+// version, that every engine start the plugin and the skill trigger pins that
 // version, and that CHANGELOG.md matches the tag state at HEAD.
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
@@ -14,6 +15,57 @@ const SEMVER_PATTERN =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 const RELEASE_HEADING_PATTERN = /^## \[([^\]]+)\](?: - (.*))?$/;
 const UNRELEASED_PATTERN = /^## \[Unreleased\]\s*$/;
+const ENGINE_PREFIX = '@abracadabrala/moot@';
+const ENGINE_PIN_PATTERN = /@abracadabrala\/moot@([0-9A-Za-z.+-]+)/g;
+
+/** Files the plugin or the skill start the engine from, each of which must pin. */
+export const PINNED_ENGINE_FILES = [
+  'skills/moot/SKILL.md',
+  'docs/design/11-static-texts.md',
+  'src/core/rules.ts',
+];
+
+/** The version pinned in the plugin's `mcpServers.moot.args`, or null. */
+export function pinnedEngineVersion(plugin) {
+  const args = plugin?.mcpServers?.moot?.args;
+  if (!Array.isArray(args)) return null;
+  for (const arg of args) {
+    if (typeof arg === 'string' && arg.startsWith(ENGINE_PREFIX)) {
+      const version = arg.slice(ENGINE_PREFIX.length);
+      return version === '' ? null : version;
+    }
+  }
+  return null;
+}
+
+/** Every engine version pinned in a text, in order of appearance. */
+export function pinnedEngineVersions(text) {
+  return [...text.matchAll(ENGINE_PIN_PATTERN)].map((match) => match[1] ?? '');
+}
+
+/**
+ * Pure pin check for the files the plugin and the skill start the engine from.
+ * `files` maps a repository-relative path to its text; every pin in every file
+ * must equal the package version.
+ */
+export function checkEnginePins({ packageVersion, files }) {
+  const errors = [];
+  for (const [file, text] of Object.entries(files)) {
+    const pins = pinnedEngineVersions(text);
+    if (pins.length === 0) {
+      errors.push(`${file} does not pin "${ENGINE_PREFIX}<version>"`);
+      continue;
+    }
+    for (const pin of pins) {
+      if (pin !== packageVersion) {
+        errors.push(
+          `${file} pins "${ENGINE_PREFIX}${pin}", which does not match package.json version "${packageVersion}"`,
+        );
+      }
+    }
+  }
+  return errors;
+}
 
 /** True for a version that follows the Semantic Versioning 2.0 grammar. */
 export function isValidSemver(version) {
@@ -96,7 +148,13 @@ export function firstReleasedHeading(changelog) {
  * Pure version check. `headTags` is the list of tags pointing at HEAD; an empty
  * list means HEAD is untagged (or the repository has no commits yet).
  */
-export function checkVersion({ packageVersion, pluginVersion, changelog, headTags }) {
+export function checkVersion({
+  packageVersion,
+  pluginVersion,
+  engineVersion,
+  changelog,
+  headTags,
+}) {
   const errors = [];
   if (!isValidSemver(packageVersion)) {
     errors.push(`package.json version "${packageVersion}" is not valid semver`);
@@ -108,6 +166,21 @@ export function checkVersion({ packageVersion, pluginVersion, changelog, headTag
     errors.push(
       `package.json version "${packageVersion}" does not match plugin.json version "${pluginVersion}"`,
     );
+  }
+  if (engineVersion === null || engineVersion === undefined) {
+    errors.push(
+      `.claude-plugin/plugin.json mcpServers.moot.args does not pin "${ENGINE_PREFIX}<version>"`,
+    );
+  } else {
+    if (!isValidSemver(engineVersion)) {
+      errors.push(
+        `.claude-plugin/plugin.json pins engine version "${engineVersion}", which is not valid semver`,
+      );
+    } else if (engineVersion !== packageVersion) {
+      errors.push(
+        `.claude-plugin/plugin.json pins "${ENGINE_PREFIX}${engineVersion}", which does not match package.json version "${packageVersion}"`,
+      );
+    }
   }
 
   const tagged = typeof packageVersion === 'string' && headTags.includes(`v${packageVersion}`);
@@ -156,13 +229,21 @@ async function main() {
   );
   const changelog = await readFile(path.join(root, 'CHANGELOG.md'), 'utf8');
   const headTags = await readHeadTags();
+  const files = {};
+  for (const relative of PINNED_ENGINE_FILES) {
+    files[relative] = await readFile(path.join(root, relative), 'utf8');
+  }
 
-  const errors = checkVersion({
-    packageVersion: pkg.version,
-    pluginVersion: plugin.version,
-    changelog,
-    headTags,
-  });
+  const errors = [
+    ...checkVersion({
+      packageVersion: pkg.version,
+      pluginVersion: plugin.version,
+      engineVersion: pinnedEngineVersion(plugin),
+      changelog,
+      headTags,
+    }),
+    ...checkEnginePins({ packageVersion: pkg.version, files }),
+  ];
   if (errors.length > 0) {
     for (const error of errors) process.stderr.write(`version-check: ${error}\n`);
     process.exitCode = 1;

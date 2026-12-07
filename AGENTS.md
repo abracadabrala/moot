@@ -1,9 +1,9 @@
 # AGENTS.md
 
 Moot is a local multi-agent collaboration engine: ephemeral rooms with threaded messages, shared
-files, cross-verification, and an engine-issued hard stop. It ships a Claude Code plugin, a
-self-contained MCP server, and an optional CLI; the [design contract](docs/README.md) is the
-normative contract.
+files, cross-verification, and an engine-issued hard stop. It ships a Claude Code plugin, an npm
+package with the stdio MCP server and an optional CLI, and the skill; the [design
+contract](docs/README.md) is the normative contract.
 
 ## Setup and checks
 
@@ -28,19 +28,20 @@ contribution rules and the [design contract](docs/README.md) for the binding des
 - Multi-ref writes land in one `git update-ref --stdin` transaction.
 - Ids are validated before any path is built from them.
 - No test may touch the real `~/.moot`; use the temporary `MOOT_HOME` from `test/helpers.ts`.
-- Never hand-edit generated files (`skills/moot/scripts/moot.mjs`, `THIRD_PARTY_NOTICES.md`,
-  `dist/`, `bin/`); run `pnpm build`.
+- Never hand-edit generated files (`dist/`, `bin/`); run `pnpm build`.
 
 ## File map
 
 - `src/core/` — paths, locks, git, stream, rooms, messages, state, files, watchers, purge.
 - `src/commands/` — one CLI command per file; each exports `run(argv, io)`.
 - `src/mcp/` — the stdio MCP server; it maps tools to the same command `run` functions.
-- `skills/moot/` — the agent skill, the committed launcher, and the shipped engine copy.
+- `skills/moot/` — the agent skill (`SKILL.md` only); the engine comes from the npm package.
+- `assets/brand/` — the logo, plugin icon and social-preview images.
 - `scripts/` — build, version, and release tooling.
 - `test/unit/` — module tests; `test/e2e/` — tests that spawn the built CLI.
 - `docs/design/` — the normative design, indexed by `docs/README.md`; `docs/architecture.md` —
-  non-normative diagrams.
+  non-normative diagrams; `docs/install.md`, `docs/usage.md`, `docs/reference.md` — the user
+  documentation the README links to.
 
 ## Before you change the contract
 

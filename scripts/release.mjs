@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // Cuts a release: rewrites the version in package.json and
-// .claude-plugin/plugin.json, moves the Unreleased changelog section into a
-// dated release section, runs every check, then commits and tags. It never
-// pushes.
+// .claude-plugin/plugin.json, repins the engine version every plugin and skill
+// start uses (the plugin's MCP args, the skill, its design copy and the MCP
+// rules card), moves the Unreleased changelog section into a dated release
+// section, runs every check, then commits and tags. It never pushes or
+// publishes.
 import { execFile, spawn } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -16,8 +18,20 @@ const execFileAsync = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 export const REPOSITORY_URL = 'https://github.com/abracadabrala/moot';
+const ENGINE_PREFIX = '@abracadabrala/moot@';
 
-const RELEASE_FILES = ['package.json', '.claude-plugin/plugin.json', 'CHANGELOG.md'];
+/** Files whose engine pin the release rewrites, besides the plugin manifest. */
+const PINNED_FILES = [
+  'skills/moot/SKILL.md',
+  'docs/design/11-static-texts.md',
+  'src/core/rules.ts',
+];
+const RELEASE_FILES = [
+  'package.json',
+  '.claude-plugin/plugin.json',
+  'CHANGELOG.md',
+  ...PINNED_FILES,
+];
 const RELEASE_UNRELEASED = /^## \[Unreleased\]\s*$/;
 const RELEASE_SECTION = /^## \[/;
 
@@ -71,6 +85,18 @@ function setJsonVersion(text, version) {
   return text.replace(pattern, `"version": "${version}"`);
 }
 
+/**
+ * Replaces every `@abracadabrala/moot@<version>` pin in a text with the new
+ * version, and throws when the text carries none.
+ */
+export function setPinnedEngineVersion(text, version) {
+  const pattern = /@abracadabrala\/moot@[0-9A-Za-z.+-]+/g;
+  if (text.match(pattern) === null) {
+    throw new Error(`the text has no "${ENGINE_PREFIX}<version>" pin`);
+  }
+  return text.replace(pattern, `${ENGINE_PREFIX}${version}`);
+}
+
 async function git(args) {
   return execFileAsync('git', args, { cwd: root, encoding: 'utf8' });
 }
@@ -112,6 +138,8 @@ async function main() {
   const packageText = await readFile(packagePath, 'utf8');
   const pluginText = await readFile(pluginPath, 'utf8');
   const changelog = await readFile(changelogPath, 'utf8');
+  const pinnedPaths = PINNED_FILES.map((relative) => path.join(root, relative));
+  const pinnedTexts = await Promise.all(pinnedPaths.map((file) => readFile(file, 'utf8')));
   const pkg = JSON.parse(packageText);
   const plugin = JSON.parse(pluginText);
   const current = pkg.version;
@@ -150,7 +178,13 @@ async function main() {
   const nextChangelog = rewriteChangelog(changelog, version, date);
   try {
     await writeFile(packagePath, setJsonVersion(packageText, version));
-    await writeFile(pluginPath, setJsonVersion(pluginText, version));
+    await writeFile(
+      pluginPath,
+      setPinnedEngineVersion(setJsonVersion(pluginText, version), version),
+    );
+    for (const [index, file] of pinnedPaths.entries()) {
+      await writeFile(file, setPinnedEngineVersion(pinnedTexts[index] ?? '', version));
+    }
     await writeFile(changelogPath, nextChangelog);
     process.stdout.write(`release: prepared ${version} (${date})\n`);
 
@@ -165,9 +199,7 @@ async function main() {
       const code = await run(command, args);
       if (code !== 0) {
         await restoreAfterFailure();
-        process.stderr.write(
-          'release: checks failed; restored package.json, plugin.json and CHANGELOG.md\n',
-        );
+        process.stderr.write('release: checks failed; restored every release file\n');
         process.exitCode = 1;
         return;
       }
@@ -183,8 +215,10 @@ async function main() {
   const branch = (await git(['rev-parse', '--abbrev-ref', 'HEAD'])).stdout.trim();
 
   process.stdout.write(`release: committed and tagged v${version}\n`);
+  process.stdout.write('release: next steps (npm publish needs an npm login and 2FA):\n');
   process.stdout.write(`  git push origin ${branch}\n`);
   process.stdout.write(`  git push origin v${version}\n`);
+  process.stdout.write('  npm publish --access public\n');
 }
 
 function isMain() {
