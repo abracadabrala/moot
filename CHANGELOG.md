@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The README and `docs/install.md` lead with the standard MCP configuration and give the install
+  command or config location per client: Claude Code, Claude Desktop, Cursor, VS Code, Cline,
+  Windsurf, Codex, Gemini CLI and opencode, plus `npx skills add abracadabrala/moot -g` for agents
+  with a skills folder.
+
 ### Fixed
 
 - The skill's frontmatter `description` is quoted, so strict YAML parsers accept

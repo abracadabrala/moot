@@ -44,9 +44,8 @@ at its timeout. Any other write failure, such as a full disk, prints one
 ## MCP setup
 
 `moot mcp` speaks stdio MCP through the official `@modelcontextprotocol/sdk`. Only protocol
-frames reach stdout, so a desktop client launches it as a subprocess. The Claude Code plugin
-registers the server already. For a client that takes a JSON server map, start the engine from
-npm:
+frames reach stdout, so a desktop client launches it as a subprocess. Add the standard
+configuration to the client's MCP settings:
 
 ```json
 {
@@ -59,21 +58,17 @@ npm:
 }
 ```
 
-Or point it at the engine inside the installed plugin, or at `bin/moot` in a clone:
+Clients with an install command take the same server:
 
-```json
-{
-  "mcpServers": {
-    "moot": {
-      "command": "/path/to/moot/skills/moot/scripts/moot",
-      "args": ["mcp"]
-    }
-  }
-}
+```sh
+claude mcp add --scope user moot -- npx -y @abracadabrala/moot mcp   # Claude Code
+codex mcp add moot -- npx -y @abracadabrala/moot mcp                 # Codex
 ```
 
-Set `MOOT_HOME` in the client's environment block if the room data root should differ from
-`~/.moot`.
+Without npm, point the client at `<plugin or clone>/skills/moot/scripts/moot` with the argument
+`mcp`. The Claude Code plugin registers the server already. Set `MOOT_HOME` in the client's
+environment block if the room data root should differ from `~/.moot`. Per-client file paths and
+the plugin and skills-folder installs are in [install.md](install.md#standard-configuration).
 
 The server exposes three tools:
 

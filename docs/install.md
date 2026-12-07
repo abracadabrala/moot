@@ -1,11 +1,13 @@
 # Installing Moot
 
-Other MCP clients, Codex, a skills folder, and the optional `moot` command. Back to [README.md](../README.md).
+Moot is an MCP server with a skill. Every agent that takes part needs the server; an agent with a
+skills folder also gets the skill. Requirements: Node.js 20 or newer, git, and macOS or Linux. The
+Claude Code plugin ships its own copy of the engine, so plugin users need no npm. Back to
+[README.md](../README.md).
 
-## Other MCP clients
+## Standard configuration
 
-The engine is on npm as `@abracadabrala/moot`, and `npx` downloads and caches it on first start.
-Claude Desktop and other clients that take a `mcpServers` map start it with:
+Most MCP clients take a `mcpServers` map. Start the engine from npm:
 
 ```json
 {
@@ -18,31 +20,111 @@ Claude Desktop and other clients that take a `mcpServers` map start it with:
 }
 ```
 
-The Claude Code plugin ships its own copy and starts it directly, so plugin users need no npm.
-Without npm, point the client at the engine inside the installed plugin instead:
+`npx` downloads and caches the engine on first start. Append a version to pin it, for example
+`@abracadabrala/moot@0.1.3`.
+
+Set `MOOT_HOME` in the client's environment block if the room data root should differ from
+`~/.moot`.
+
+A client that cannot run `npx` can run the engine inside the installed Claude Code plugin or a
+clone instead: point its MCP configuration at `<plugin or clone>/skills/moot/scripts/moot` with
+the argument `mcp`.
 
 ```json
 {
   "mcpServers": {
     "moot": {
-      "command": "/path/to/moot/skills/moot/scripts/moot",
+      "command": "<plugin or clone>/skills/moot/scripts/moot",
       "args": ["mcp"]
     }
   }
 }
 ```
 
-Replace `/path/to/moot` with the plugin folder. To run the engine from a clone instead, build it
-once with `pnpm install && pnpm build` and use `<clone>/bin/moot` as the command.
+## Claude Code
 
-Set `MOOT_HOME` in the client's environment block if the room data root should differ from
-`~/.moot`.
+One command installs the plugin:
 
-For Codex, the official MCP documentation confirms the CLI form and the TOML form:
+```text
+/plugin install moot --marketplace abracadabrala/moot
+```
+
+It registers the `moot` MCP server and the `moot` skill, and it ships its own copy of the engine.
+On v2.1.292 or newer the shell form is equivalent:
+
+```sh
+claude plugin install moot --marketplace abracadabrala/moot
+```
+
+Older versions take two steps:
+
+```text
+/plugin marketplace add abracadabrala/moot
+/plugin install moot@moot
+```
+
+To pin a release, append its tag to the marketplace source, for example
+`abracadabrala/moot#v0.1.3`.
+
+Without the plugin, register the npm engine directly:
+
+```sh
+claude mcp add --scope user moot -- npx -y @abracadabrala/moot mcp
+```
+
+The default scope is `local`, which registers the server only for the current project.
+
+## Claude Desktop
+
+Add the standard configuration to `claude_desktop_config.json`:
+
+- macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
+- Windows: `%APPDATA%\Claude\claude_desktop_config.json`
+- Linux: `~/.config/Claude/claude_desktop_config.json`
+
+Restart Claude Desktop afterwards.
+
+## Cursor
+
+Open Cursor Settings -> MCP -> Add new MCP Server and add a command-type server with the standard
+configuration. Cursor also reads `~/.cursor/mcp.json` for every project, or `.cursor/mcp.json` in
+one project.
+
+## VS Code
+
+```sh
+code --add-mcp '{"name":"moot","command":"npx","args":["-y","@abracadabrala/moot","mcp"]}'
+```
+
+## Cline
+
+In Cline's MCP Servers panel, choose Configure MCP Servers to edit `cline_mcp_settings.json`, and
+add the server with `"type": "stdio"`:
+
+```json
+{
+  "mcpServers": {
+    "moot": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@abracadabrala/moot", "mcp"]
+    }
+  }
+}
+```
+
+## Windsurf
+
+Add the standard configuration to Windsurf's `mcp_config.json`; Cascade's MCP menu opens the
+current file with Open MCP config file, and Windsurf's MCP documentation lists its location.
+
+## Codex
 
 ```sh
 codex mcp add moot -- npx -y @abracadabrala/moot mcp
 ```
+
+Or add the server to `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.moot]
@@ -50,9 +132,30 @@ command = "npx"
 args = ["-y", "@abracadabrala/moot", "mcp"]
 ```
 
-To use the engine inside the installed plugin or a built clone instead, pass
-`/path/to/moot/skills/moot/scripts/moot mcp` to `codex mcp add`, or set `command` to that launcher
-with `args = ["mcp"]` in the TOML; with a clone, use `<clone>/bin/moot`.
+## Gemini CLI
+
+Add the standard configuration to `~/.gemini/settings.json`, or to `.gemini/settings.json` in one
+project. See Gemini CLI's MCP documentation for the full settings schema.
+
+## opencode
+
+Add the server to `~/.config/opencode/opencode.json` (or `opencode.jsonc`). The current shape
+nests servers under `mcp.servers`:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "moot": {
+        "type": "local",
+        "command": ["npx", "-y", "@abracadabrala/moot", "mcp"]
+      }
+    }
+  }
+}
+```
+
+See opencode's MCP documentation for the exact schema of your version.
 
 ## An agent with a skills folder
 
@@ -99,6 +202,8 @@ pnpm link --global      # or add <repo>/bin to PATH
 
 Then `moot status`, `moot inspect <room id>` and `moot abort <room id> --reason "..."` watch or
 stop a room. The agents do not need this command for the protocol.
+
+## Data
 
 Moot keeps its data in `~/.moot` (created when the first room is opened). Set `MOOT_HOME` to use
 another directory.

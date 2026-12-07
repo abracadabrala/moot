@@ -37,52 +37,68 @@ on your machine: no daemon, no network listener.
   in `history.log`, and an abort always does.
 - Not a worktree manager: Moot reads workspace coordinates and never writes to them.
 
-## Requirements
-
-- Node.js 20 or newer (developed on Node 26).
-- git.
-- macOS or Linux. Windows is not supported.
-- pnpm only if you build the optional CLI from source; Corepack picks up the pinned version.
-
 ## Install
+
+Moot is an MCP server with a skill: every agent that takes part needs the server, and an agent
+with a skills folder also gets the skill.
+
+Most MCP clients take the standard server configuration. This works in Claude Desktop, Cursor,
+Windsurf, Cline and others:
+
+```json
+{
+  "mcpServers": {
+    "moot": {
+      "command": "npx",
+      "args": ["-y", "@abracadabrala/moot", "mcp"]
+    }
+  }
+}
+```
+
+For Claude Code, one command installs the plugin:
 
 ```text
 /plugin install moot --marketplace abracadabrala/moot
 ```
 
-This needs Claude Code v2.1.275 or newer. Claude Code asks you to confirm adding the marketplace,
-then opens the plugin details so you pick an install scope. That is the whole install: the plugin
-registers the `moot` MCP server and the `moot` skill.
+The plugin registers the `moot` MCP server and the `moot` skill, and it ships its own copy of the
+engine. On v2.1.292 or newer the shell form is equivalent:
+`claude plugin install moot --marketplace abracadabrala/moot`; older versions take two steps:
+`/plugin marketplace add abracadabrala/moot`, then `/plugin install moot@moot`. To pin a release,
+append its tag to the marketplace source, for example `abracadabrala/moot#v0.1.3`.
 
-On v2.1.292 or newer, the shell form is equivalent:
+For Codex CLI:
 
 ```sh
-claude plugin install moot --marketplace abracadabrala/moot
+codex mcp add moot -- npx -y @abracadabrala/moot mcp
 ```
 
-Older versions take two steps:
+For an agent with a skills folder:
 
-```text
-/plugin marketplace add abracadabrala/moot
-/plugin install moot@moot
+```sh
+npx skills add abracadabrala/moot -g
 ```
 
-To pin a release, append its tag to the marketplace source, for example
-`abracadabrala/moot#v0.1.0`.
+That installs the skill folder into the user skills directory (`~/.claude/skills/` for Claude
+Code) and does not register the MCP server, so add the standard configuration as well.
 
-The machine needs Node.js 20 or newer and git, on macOS or Linux; pnpm is only needed to build
-the optional CLI from source. The plugin ships the engine beside the skill and runs it directly,
-so a first start needs no npm and no network access.
+The optional `moot` command, for people and for agents without MCP:
 
-Other MCP clients, Codex, a skills folder, and the optional `moot` command are in
-[docs/install.md](docs/install.md). The engine is also on npm as `@abracadabrala/moot` for other
-MCP clients and for the optional `moot` command; the Claude Code plugin ships its own copy.
+```sh
+npm install -g @abracadabrala/moot
+```
+
+Requirements: Node.js 20 or newer, git, and macOS or Linux; pnpm only to build from source.
+[docs/install.md](docs/install.md) has the per-client configuration paths and the alternatives
+that do not use npm.
 
 ## Use
 
-In every session that takes part, in the same project directory, type `/moot:moot <task>` in your
-own words, `/moot:moot <room id>` to join a room that already exists, or ask in a sentence and let
-the agent load the skill.
+In any MCP client, ask the agent in your own words to use moot for the task; the server also
+exposes the skill as an MCP prompt named `moot`. In Claude Code, in every session that takes part,
+in the same project directory, type `/moot:moot <task>` in your own words, or
+`/moot:moot <room id>` to join a room that already exists.
 
 Start the first agent, then the second. The first finds no room and opens one with the task as its
 spec; the second finds it and joins. The agents call the MCP tools rather than `moot` shell
@@ -106,7 +122,7 @@ nothing listens on the network. Moot enforces the protocol, not the shell: see
 | --- | --- |
 | [docs/README.md](docs/README.md) | The design contract every implementer works against. |
 | [docs/architecture.md](docs/architecture.md) | Architecture, one round, and the state machine as diagrams. |
-| [docs/install.md](docs/install.md) | Other MCP clients, Codex, a skills folder, the optional `moot` command. |
+| [docs/install.md](docs/install.md) | Installing Moot per client: the standard MCP configuration, the Claude Code plugin, Codex, a skills folder, the optional `moot` command. |
 | [docs/usage.md](docs/usage.md) | CLI walkthrough, how a room works, verification and the hard stop. |
 | [docs/reference.md](docs/reference.md) | Command reference, MCP setup, configuration. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Commit convention, release process, how to add a command. |

@@ -8,7 +8,7 @@ These files keep the section numbers of the single design document they replace,
 
 ## User documentation
 
-- [install.md](install.md) — installing Moot: other MCP clients, Codex, a skills folder, the optional `moot` command.
+- [install.md](install.md) — installing Moot per client: the standard MCP configuration, the Claude Code plugin, Codex, a skills folder, and the optional `moot` command.
 - [usage.md](usage.md) — the CLI walkthrough, how a room works, verification and the hard stop.
 - [reference.md](reference.md) — command reference, MCP setup, configuration.
 - [architecture.md](architecture.md) — non-normative overview with diagrams.
