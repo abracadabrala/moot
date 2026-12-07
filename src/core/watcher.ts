@@ -2,7 +2,7 @@ import { type FSWatcher, watch as fsWatch } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { PeerLiveness, RoomMeta, RoomStatus, StreamEvent, Watcher } from '../types';
-import { MootError } from './errors';
+import { isMootError, MootError } from './errors';
 import { Git } from './git';
 import { nowIso, parseEta } from './ids';
 import { metaPath, roomGitDir } from './paths';
@@ -416,12 +416,56 @@ export async function watch(opts: WatchOptions): Promise<WatchResult> {
   process.once('SIGINT', onSigint);
   process.once('SIGTERM', onSigterm);
 
+  const pendingEvents: StreamEvent[] = [];
+  // Every control event since the cursor, including this agent's own: a
+  // proposal is superseded by a rejection even when this agent wrote it.
+  const controlEvents: StreamEvent[] = [];
+  let superseded: Set<string> = new Set();
+  let firstPendingAt: number | null = null;
+  let lastActivityAt = 0;
+  let terminal: WakeReason | null = null;
+  let stalled: StallEntry[] = [];
+  let livePeers: PeerLiveness[] = [];
+  let nextPatrolAt = startedAt;
+
+  const finish = async (reason: WakeReason): Promise<WatchResult> => {
+    try {
+      const fresh = await loadMeta(room);
+      livePeers = await computePeers(room, fresh);
+      status = (await deriveState(git, fresh)).status;
+    } catch {
+      // The room is gone (or unreadable): report the last snapshot we had.
+    }
+    // Only the newest visible events fit one wake; the rest are counted.
+    const kept = pendingEvents.slice(-MAX_VISIBLE_EVENTS);
+    return {
+      reason,
+      cursor,
+      status,
+      events: kept,
+      superseded,
+      omitted: pendingEvents.length - kept.length,
+      bodies: await readBodies(git, kept),
+      peers: livePeers,
+      stalled,
+      waitedSec: secondsSince(startedAt),
+    };
+  };
+
   try {
     await registerWatcher(room, self);
     // registerWatcher is a silent no-op when the room vanished; either way our
     // pid must be cleaned up on exit, so mark it registered before confirming.
     registered = true;
-    const confirmed = await loadMeta(room);
+    let confirmed: RoomMeta;
+    try {
+      confirmed = await loadMeta(room);
+    } catch (err) {
+      if (!isMootError(err) || err.code !== 'ROOM_NOT_FOUND') throw err;
+      // The room can vanish between registration and this confirmation; treat
+      // that like any later removal rather than failing the watch.
+      return await finish('ROOM_GONE');
+    }
     if (!confirmed.watchers.some((record) => record.pid === self.pid)) {
       throw new MootError('ROOM_NOT_FOUND', `no such room: ${room}`);
     }
@@ -435,42 +479,6 @@ export async function watch(opts: WatchOptions): Promise<WatchResult> {
       // The 2 s poll is the documented fallback for refs that cannot be watched.
       fsWatcher = null;
     }
-
-    const pendingEvents: StreamEvent[] = [];
-    // Every control event since the cursor, including this agent's own: a
-    // proposal is superseded by a rejection even when this agent wrote it.
-    const controlEvents: StreamEvent[] = [];
-    let superseded: Set<string> = new Set();
-    let firstPendingAt: number | null = null;
-    let lastActivityAt = 0;
-    let terminal: WakeReason | null = null;
-    let stalled: StallEntry[] = [];
-    let livePeers: PeerLiveness[] = [];
-    let nextPatrolAt = startedAt;
-
-    const finish = async (reason: WakeReason): Promise<WatchResult> => {
-      try {
-        const fresh = await loadMeta(room);
-        livePeers = await computePeers(room, fresh);
-        status = (await deriveState(git, fresh)).status;
-      } catch {
-        // The room is gone (or unreadable): report the last snapshot we had.
-      }
-      // Only the newest visible events fit one wake; the rest are counted.
-      const kept = pendingEvents.slice(-MAX_VISIBLE_EVENTS);
-      return {
-        reason,
-        cursor,
-        status,
-        events: kept,
-        superseded,
-        omitted: pendingEvents.length - kept.length,
-        bodies: await readBodies(git, kept),
-        peers: livePeers,
-        stalled,
-        waitedSec: secondsSince(startedAt),
-      };
-    };
 
     for (;;) {
       if (terminating !== null) throw STOP;

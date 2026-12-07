@@ -9950,23 +9950,59 @@ async function watch(opts) {
   const sleepFor = (ms) => new Promise((resolve) => {
     let settled = false;
     let timer = null;
-    const finish = () => {
+    const finish2 = () => {
       if (settled) return;
       settled = true;
       if (timer !== null) clearTimeout(timer);
-      if (wake === finish) wake = () => {
+      if (wake === finish2) wake = () => {
       };
       resolve();
     };
-    timer = setTimeout(finish, Math.max(0, Math.min(ms, 2147483647)));
-    wake = finish;
+    timer = setTimeout(finish2, Math.max(0, Math.min(ms, 2147483647)));
+    wake = finish2;
   });
   process.once("SIGINT", onSigint);
   process.once("SIGTERM", onSigterm);
+  const pendingEvents = [];
+  const controlEvents = [];
+  let superseded = /* @__PURE__ */ new Set();
+  let firstPendingAt = null;
+  let lastActivityAt = 0;
+  let terminal = null;
+  let stalled = [];
+  let livePeers = [];
+  let nextPatrolAt = startedAt;
+  const finish = async (reason) => {
+    try {
+      const fresh = await loadMeta(room);
+      livePeers = await computePeers(room, fresh);
+      status = (await deriveState(git, fresh)).status;
+    } catch {
+    }
+    const kept = pendingEvents.slice(-MAX_VISIBLE_EVENTS);
+    return {
+      reason,
+      cursor,
+      status,
+      events: kept,
+      superseded,
+      omitted: pendingEvents.length - kept.length,
+      bodies: await readBodies(git, kept),
+      peers: livePeers,
+      stalled,
+      waitedSec: secondsSince(startedAt)
+    };
+  };
   try {
     await registerWatcher(room, self);
     registered = true;
-    const confirmed = await loadMeta(room);
+    let confirmed;
+    try {
+      confirmed = await loadMeta(room);
+    } catch (err) {
+      if (!isMootError(err) || err.code !== "ROOM_NOT_FOUND") throw err;
+      return await finish("ROOM_GONE");
+    }
     if (!confirmed.watchers.some((record2) => record2.pid === self.pid)) {
       throw new MootError("ROOM_NOT_FOUND", `no such room: ${room}`);
     }
@@ -9979,36 +10015,6 @@ async function watch(opts) {
     } catch {
       fsWatcher = null;
     }
-    const pendingEvents = [];
-    const controlEvents = [];
-    let superseded = /* @__PURE__ */ new Set();
-    let firstPendingAt = null;
-    let lastActivityAt = 0;
-    let terminal = null;
-    let stalled = [];
-    let livePeers = [];
-    let nextPatrolAt = startedAt;
-    const finish = async (reason) => {
-      try {
-        const fresh = await loadMeta(room);
-        livePeers = await computePeers(room, fresh);
-        status = (await deriveState(git, fresh)).status;
-      } catch {
-      }
-      const kept = pendingEvents.slice(-MAX_VISIBLE_EVENTS);
-      return {
-        reason,
-        cursor,
-        status,
-        events: kept,
-        superseded,
-        omitted: pendingEvents.length - kept.length,
-        bodies: await readBodies(git, kept),
-        peers: livePeers,
-        stalled,
-        waitedSec: secondsSince(startedAt)
-      };
-    };
     for (; ; ) {
       if (terminating !== null) throw STOP;
       if (callerGone()) return await finish("TIMEOUT");

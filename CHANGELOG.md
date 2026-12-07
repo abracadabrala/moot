@@ -57,6 +57,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Moved the `esbuild` build-script approval to `pnpm-workspace.yaml`, so a frozen pnpm 12
   install succeeds in CI.
 
+### Fixed
+
+- A watcher whose room disappears between registration and the confirmation read now returns
+  `ROOM_GONE` and exits cleanly instead of failing with `ROOM_NOT_FOUND`.
+
 ### Security
 
 - Room ids, file paths, PR slugs, and export destinations are validated before use; the purge

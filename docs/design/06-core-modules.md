@@ -219,7 +219,7 @@ export interface WatchOptions { room: string; agent: string; since: string | nul
 export interface WatchResult { reason: WakeReason; cursor: string | null; status: RoomStatus; events: StreamEvent[]; superseded: Set<string>; bodies: Map<string, string>; peers: PeerLiveness[]; stalled: { agent: string; eta: string; overdueSec: number }[]; omitted: number; waitedSec: number; }
 export function watch(opts: WatchOptions): Promise<WatchResult>;
 ```
-See [section 8](08-wake-rules.md) for the algorithm.
+See [section 8](08-wake-rules.md) for the algorithm. After registering, the watcher re-reads `meta.json` to confirm its record; if the room disappears between registration and that confirmation, it returns `ROOM_GONE`, the same result as a later removal, and the exit cleanup still unregisters its pid.
 
 ### notify.ts
 ```ts

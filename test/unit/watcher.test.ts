@@ -62,6 +62,27 @@ vi.mock('node:child_process', async (importOriginal) => {
   return { ...actual, execFile: execFileMock, spawn: spawnMock };
 });
 
+const registrationRace = vi.hoisted(() => ({ removeRoom: '' }));
+
+vi.mock('../../src/core/room', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/core/room')>();
+  const { rm: remove } = await import('node:fs/promises');
+  const { roomDir: dirOf } = await import('../../src/core/paths');
+  return {
+    ...actual,
+    registerWatcher: async (
+      id: string,
+      watcher: Parameters<typeof actual.registerWatcher>[1],
+    ): Promise<void> => {
+      await actual.registerWatcher(id, watcher);
+      if (registrationRace.removeRoom === id) {
+        registrationRace.removeRoom = '';
+        await remove(dirOf(id), { recursive: true, force: true });
+      }
+    },
+  };
+});
+
 useTempHome();
 
 const WATCH_ENV = [
@@ -88,6 +109,7 @@ beforeEach(() => {
   setWatchEnv();
   observed.files.length = 0;
   observed.spawns.length = 0;
+  registrationRace.removeRoom = '';
 });
 
 afterEach(() => {
@@ -405,6 +427,15 @@ describe('timeout, room loss and registration', () => {
       { timeoutMs: 5000, intervalMs: 50, what: 'room removal' },
     );
     const result = await running;
+
+    expect(result.reason).toBe('ROOM_GONE');
+  });
+
+  it('returns ROOM_GONE when the room vanishes right after registration', async () => {
+    const room = await makeRoom(['bob']);
+    registrationRace.removeRoom = room;
+
+    const result = await watch({ room, agent: 'alice', since: null, timeoutSec: 20 });
 
     expect(result.reason).toBe('ROOM_GONE');
   });
