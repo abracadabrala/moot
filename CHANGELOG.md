@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-07
+
 ### Changed
 
 - The engine is distributed through npm as `@abracadabrala/moot`. The repository ships no generated
@@ -101,3 +103,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   repositories are only read with `--no-optional-locks`.
 
 [0.1.0]: https://github.com/abracadabrala/moot/releases/tag/v0.1.0
+
+[0.1.1]: https://github.com/abracadabrala/moot/releases/tag/v0.1.1
