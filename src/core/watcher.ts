@@ -7,6 +7,7 @@ import { Git } from './git';
 import { nowIso, parseEta } from './ids';
 import { metaPath, roomGitDir } from './paths';
 import { isPidAlive, procIdentity } from './proc';
+import { readRegistry } from './registry';
 import {
   assertAgentId,
   assertRoomId,
@@ -108,6 +109,43 @@ async function roomPresent(room: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * A bare repository is still there while its HEAD, objects and refs are. The
+ * purge removes the room directory recursively, so any of the three can go
+ * before `meta.json`; statting them recognizes that without running git and
+ * turning the removal into GIT_ERROR.
+ */
+async function repoPresent(room: string): Promise<boolean> {
+  const dir = roomGitDir(room);
+  try {
+    const [head, objects, refs] = await Promise.all([
+      stat(path.join(dir, 'HEAD')),
+      stat(path.join(dir, 'objects')),
+      stat(path.join(dir, 'refs')),
+    ]);
+    return head.isFile() && objects.isDirectory() && refs.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Gone = `meta.json` missing, or the bare repository no longer looks like one. */
+async function roomGone(room: string): Promise<boolean> {
+  return !(await roomPresent(room)) || !(await repoPresent(room));
+}
+
+/**
+ * A git call can fail while HEAD, objects and refs still exist because the
+ * purge already deleted the objects underneath. The purge removes the
+ * registry entry before it touches any file, so a room whose id is no longer
+ * in the index is gone, not broken.
+ */
+async function goneAfterGitFailure(room: string): Promise<boolean> {
+  if (await roomGone(room)) return true;
+  const registry = await readRegistry();
+  return !registry.rooms.some((entry) => entry.id === room);
 }
 
 async function watcherIsAlive(record: Watcher): Promise<boolean> {
@@ -309,10 +347,24 @@ export async function watch(opts: WatchOptions): Promise<WatchResult> {
   if (!isMember(meta, agent)) {
     throw new MootError('NOT_MEMBER', `${agent} is not a member of room ${room}`);
   }
+  // The purge can remove moot.git before meta.json. Nothing is registered yet,
+  // so a room that is already gone is ROOM_NOT_FOUND, as before.
+  if (await roomGone(room)) {
+    throw new MootError('ROOM_NOT_FOUND', `no such room: ${room}`);
+  }
 
-  let status = (await deriveState(git, meta)).status;
+  let status: RoomStatus;
+  let cursor: string | null;
+  try {
+    status = (await deriveState(git, meta)).status;
+    cursor = opts.since ?? (await streamTip(git));
+  } catch (err) {
+    if (await goneAfterGitFailure(room)) {
+      throw new MootError('ROOM_NOT_FOUND', `no such room: ${room}`);
+    }
+    throw err;
+  }
 
-  let cursor = opts.since ?? (await streamTip(git));
   let newest: StreamEvent | null = null;
   try {
     const history = await readEvents(git, 'ALL');
@@ -320,7 +372,7 @@ export async function watch(opts: WatchOptions): Promise<WatchResult> {
     // An invalid cursor must fail before the watcher registers itself.
     if (opts.since !== null) await readEvents(git, opts.since);
   } catch (err) {
-    if (!(await roomPresent(room))) {
+    if (await goneAfterGitFailure(room)) {
       throw new MootError('ROOM_NOT_FOUND', `no such room: ${room}`);
     }
     throw err;
@@ -470,6 +522,7 @@ export async function watch(opts: WatchOptions): Promise<WatchResult> {
       throw new MootError('ROOM_NOT_FOUND', `no such room: ${room}`);
     }
     if (terminating !== null) throw STOP;
+    if (await roomGone(room)) return await finish('ROOM_GONE');
     await touchLease(room, agent);
 
     try {
@@ -483,13 +536,13 @@ export async function watch(opts: WatchOptions): Promise<WatchResult> {
     for (;;) {
       if (terminating !== null) throw STOP;
       if (callerGone()) return await finish('TIMEOUT');
-      if (!(await roomPresent(room))) return await finish('ROOM_GONE');
+      if (await roomGone(room)) return await finish('ROOM_GONE');
 
       let fresh: StreamEvent[];
       try {
         fresh = await readEvents(git, cursor === null ? 'ALL' : cursor);
       } catch (err) {
-        if (!(await roomPresent(room))) return await finish('ROOM_GONE');
+        if (await goneAfterGitFailure(room)) return await finish('ROOM_GONE');
         throw err;
       }
 
@@ -546,7 +599,7 @@ export async function watch(opts: WatchOptions): Promise<WatchResult> {
         try {
           await touchLease(room, agent);
         } catch {
-          if (!(await roomPresent(room))) return await finish('ROOM_GONE');
+          if (await roomGone(room)) return await finish('ROOM_GONE');
         }
         livePeers = await computePeers(room, patrolMeta);
         const stall = await detectStall(

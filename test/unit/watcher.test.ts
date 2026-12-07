@@ -1,4 +1,4 @@
-import { rm, utimes } from 'node:fs/promises';
+import { mkdir, rm, utimes } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MootError } from '../../src/core/errors';
@@ -7,6 +7,7 @@ import { nowIso } from '../../src/core/ids';
 import { withRoomLock } from '../../src/core/lock';
 import { notifyParked, park, runWatchdog } from '../../src/core/notify';
 import { leasePath, roomDir, roomGitDir } from '../../src/core/paths';
+import { registryAdd, registryRemove } from '../../src/core/registry';
 import {
   addMember,
   createRoom,
@@ -62,12 +63,17 @@ vi.mock('node:child_process', async (importOriginal) => {
   return { ...actual, execFile: execFileMock, spawn: spawnMock };
 });
 
-const registrationRace = vi.hoisted(() => ({ removeRoom: '' }));
+const registrationRace = vi.hoisted(() => ({
+  removeRoom: '',
+  removeRepo: '',
+  gutObjects: '',
+}));
 
 vi.mock('../../src/core/room', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/core/room')>();
-  const { rm: remove } = await import('node:fs/promises');
-  const { roomDir: dirOf } = await import('../../src/core/paths');
+  const { mkdir: makeDir, rm: remove } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const { roomDir: dirOf, roomGitDir: gitDirOf } = await import('../../src/core/paths');
   return {
     ...actual,
     registerWatcher: async (
@@ -78,6 +84,17 @@ vi.mock('../../src/core/room', async (importOriginal) => {
       if (registrationRace.removeRoom === id) {
         registrationRace.removeRoom = '';
         await remove(dirOf(id), { recursive: true, force: true });
+      }
+      if (registrationRace.removeRepo === id) {
+        registrationRace.removeRepo = '';
+        await remove(gitDirOf(id), { recursive: true, force: true });
+      }
+      if (registrationRace.gutObjects === id) {
+        registrationRace.gutObjects = '';
+        const objects = join(gitDirOf(id), 'objects');
+        await remove(objects, { recursive: true, force: true });
+        // Keep the directory skeleton: the repository still looks present.
+        await makeDir(objects, { recursive: true });
       }
     },
   };
@@ -110,6 +127,8 @@ beforeEach(() => {
   observed.files.length = 0;
   observed.spawns.length = 0;
   registrationRace.removeRoom = '';
+  registrationRace.removeRepo = '';
+  registrationRace.gutObjects = '';
 });
 
 afterEach(() => {
@@ -211,6 +230,19 @@ async function waitForOwnWatcher(room: string, agent: string): Promise<void> {
     },
     { timeoutMs: 5000, what: 'watcher registration' },
   );
+}
+
+async function registerRoom(room: string): Promise<void> {
+  const meta = await loadMeta(room);
+  await registryAdd({
+    id: meta.id,
+    name: meta.name,
+    topic: meta.topic,
+    workspace: meta.workspace,
+    status: meta.status,
+    created_at: meta.created_at,
+    updated_at: meta.updated_at,
+  });
 }
 
 describe('watch wake rules', () => {
@@ -438,6 +470,65 @@ describe('timeout, room loss and registration', () => {
     const result = await watch({ room, agent: 'alice', since: null, timeoutSec: 20 });
 
     expect(result.reason).toBe('ROOM_GONE');
+  });
+
+  it('returns ROOM_GONE when the repository vanishes after registration but meta.json remains', async () => {
+    const room = await makeRoom(['bob']);
+    registrationRace.removeRepo = room;
+
+    const result = await watch({ room, agent: 'alice', since: null, timeoutSec: 0.5 });
+
+    expect(result.reason).toBe('ROOM_GONE');
+    // The room directory and meta.json are still there: only moot.git went.
+    const meta = await loadMeta(room);
+    expect(meta.watchers.some((record) => record.pid === process.pid)).toBe(false);
+  });
+
+  it('throws ROOM_NOT_FOUND when the repository is already gone before registration', async () => {
+    const room = await makeRoom(['bob']);
+    await rm(roomGitDir(room), { recursive: true, force: true });
+
+    const err = await errorOf(watch({ room, agent: 'alice', since: null, timeoutSec: 0.3 }));
+
+    expect(err.code).toBe('ROOM_NOT_FOUND');
+  });
+
+  it('throws ROOM_NOT_FOUND when a pre-registration read fails in an unregistered room', async () => {
+    const room = await makeRoom(['bob']);
+    await emit(room, { from: 'bob', to: 'alice' });
+    // HEAD and refs stay; the object database is gone, which git reports as
+    // an error rather than as a missing repository.
+    const objects = path.join(roomGitDir(room), 'objects');
+    await rm(objects, { recursive: true, force: true });
+    await mkdir(objects, { recursive: true });
+
+    const err = await errorOf(watch({ room, agent: 'alice', since: 'ALL', timeoutSec: 0.3 }));
+
+    expect(err.code).toBe('ROOM_NOT_FOUND');
+  });
+
+  it('returns ROOM_GONE when a git call fails after the purge removed the registry entry', async () => {
+    const room = await makeRoom(['bob']);
+    await emit(room, { from: 'bob', to: 'alice' });
+    await registerRoom(room);
+    registrationRace.gutObjects = room;
+    // finalizePurge drops the index entry before it deletes any file.
+    await registryRemove(room);
+
+    const result = await watch({ room, agent: 'alice', since: 'ALL', timeoutSec: 2 });
+
+    expect(result.reason).toBe('ROOM_GONE');
+  });
+
+  it('reports GIT_ERROR when the repository and the registry entry are intact', async () => {
+    const room = await makeRoom(['bob']);
+    await emit(room, { from: 'bob', to: 'alice' });
+    await registerRoom(room);
+    registrationRace.gutObjects = room;
+
+    const err = await errorOf(watch({ room, agent: 'alice', since: 'ALL', timeoutSec: 2 }));
+
+    expect(err.code).toBe('GIT_ERROR');
   });
 
   it('unregisters its watcher entry when it returns', async () => {

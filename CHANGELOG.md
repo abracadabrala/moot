@@ -29,6 +29,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docs/usage.md` and `docs/reference.md`, and the security model to `SECURITY.md`. `assets/brand/`
   holds the logo, the plugin icon and the social-preview image.
 
+### Fixed
+
+- A watcher that is running or starting while a purge removes the room now reports `ROOM_GONE`
+  instead of failing with a git error when `moot.git` disappears before `meta.json`; a git failure
+  after the purge has removed the registry entry is treated as a removed room, while a failure
+  with the repository and the registry entry intact still reports `GIT_ERROR`.
+
 ## [0.1.0] - 2026-12-07
 
 ### Added
