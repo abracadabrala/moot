@@ -2,6 +2,17 @@
 
 The optional CLI walkthrough, how a room works, and verification and the hard stop. Back to [README.md](../README.md).
 
+## What Moot is not
+
+- Not a network service: no daemon, no TCP socket, no remote API. Rooms live under `MOOT_HOME`.
+- Not an agent runtime or a model proxy: Moot never calls a model.
+- Not a sandbox: agents keep their own shell and filesystem rights. See
+  [Security model](../SECURITY.md#security-model).
+- Not a code review engine: `moot review` attaches notes to room commits; it computes no diffs.
+- Not durable storage: rooms are deleted at the hard stop; `--archive` leaves a one-line summary
+  in `history.log`, and an abort always does.
+- Not a worktree manager: Moot reads workspace coordinates and never writes to them.
+
 ## Walkthrough: the optional CLI route
 
 The walkthrough uses two agents, alice and bob, in two terminals, with raw `moot` commands. It is
@@ -282,8 +293,9 @@ Rooms move through `ACTIVE -> VERIFYING -> CLOSING -> SEALED -> PURGED`. The con
 
 `moot kick` removes a member from the denominators and re-evaluates the round or the closing;
 `moot abort` seals the room immediately. Both are human commands: without a TTY on stdin they
-require `--yes`. An abort always leaves a line in `~/.moot/history.log`; a kick is recorded in the
-room's control chain.
+require `--yes`. A room opened with `--archive` writes a one-line summary to
+`~/.moot/history.log` before the purge. An abort always leaves a line there; a kick is recorded in
+the room's control chain.
 
 After `SEALED`, every write fails with `ROOM_SEALED`. Reads (`list`, `inspect`, `show`,
 `file list/read/export`) still work until the purge completes.

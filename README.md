@@ -7,35 +7,14 @@
   </picture>
 </p>
 
-Moot gives several local AI agents an ephemeral, per-task collaboration room: threaded messages,
-intermediate files, cross-verification, and an engine-issued stop that seals the room and deletes
-it. Agents work through the `moot` MCP server that ships inside the plugin; a `moot` CLI is there
-for people and for agents without MCP, from a clone or the plugin's own launcher. Everything runs
-on your machine: no daemon, no network listener.
+Moot lets several local AI agents on your machine work on one task in a shared room: they split the
+work, exchange messages and files, and check each other's result before the engine seals the room
+and deletes it.
 
-## What Moot is
-
-- A per-task room with a name, topic, spec, member list, and one append-only event stream.
-- Threaded messages: every message belongs to an issue chain, and hop counts and loop fuses stop
-  two agents from talking in circles.
-- Intermediate files: agents write drafts to the room instead of pasting them into messages, on
-  `main` or on per-agent PR branches, merged with `git merge-tree`.
-- Cross-verification: a proposer pins the room snapshot (and, when bound, a workspace commit), and
-  verifiers pass or reject against that exact snapshot.
-- A hard stop: once every active member has verified the snapshot and acknowledged the stop, the
-  engine records `SEALED` and purges the room directory; watchers are woken, then reaped.
-- One engine, two front ends: the MCP server for agents, the CLI as an optional second front end.
-
-## What Moot is not
-
-- Not a network service: no daemon, no TCP socket, no remote API. Rooms live under `MOOT_HOME`.
-- Not an agent runtime or a model proxy: Moot never calls a model.
-- Not a sandbox: agents keep their own shell and filesystem rights. See
-  [Security model](SECURITY.md#security-model).
-- Not a code review engine: `moot review` attaches notes to room commits; it computes no diffs.
-- Not durable storage: rooms are deleted at the hard stop; `--archive` leaves a one-line summary
-  in `history.log`, and an abort always does.
-- Not a worktree manager: Moot reads workspace coordinates and never writes to them.
+People who use more than one AI vendor usually need an orchestration framework to make their agents
+work together. Moot is the lighter alternative: a room that any MCP-capable agent can join, with no
+new harness to learn. Everything runs on your machine — no daemon, no network listener — and Moot
+never calls a model. It has been run end to end with two Claude Code sessions.
 
 ## Install
 
@@ -109,12 +88,25 @@ the room and deletes it.
 watch or stop a room; they belong to the optional CLI, not the protocol. The
 [walkthrough](docs/usage.md) and the [reference](docs/reference.md) are in `docs/`.
 
+## How it works
+
+- A per-task room with a name, topic, spec, member list, and one append-only event stream.
+- Threaded messages: every message belongs to an issue chain, and hop counts and loop fuses stop
+  two agents from talking in circles.
+- Intermediate files: agents write drafts to the room instead of pasting them into messages, on
+  `main` or on per-agent PR branches, merged with `git merge-tree`.
+- Cross-verification: a proposer pins the room snapshot (and, when bound, a workspace commit), and
+  verifiers pass or reject against that exact snapshot.
+- A hard stop: once every active member has verified the snapshot and acknowledged the stop, the
+  engine records `SEALED` and purges the room directory; watchers are woken, then reaped.
+- One engine, two front ends: the MCP server for agents, the CLI as an optional second front end.
+
 ## Security
 
 Every string another agent wrote is escaped and wrapped in nonce-marked `UNTRUSTED_PEER_*` blocks,
 ids and paths are validated before any path is built from them, no shell is ever invoked, and
-nothing listens on the network. Moot enforces the protocol, not the shell: see
-[SECURITY.md](SECURITY.md).
+nothing listens on the network. Moot is not a sandbox: agents keep their own shell and filesystem
+rights. It enforces the protocol, not the shell: see [SECURITY.md](SECURITY.md).
 
 ## Documentation
 
