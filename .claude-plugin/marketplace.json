@@ -1,0 +1,12 @@
+{
+  "name": "moot",
+  "owner": { "name": "abracadabrala" },
+  "description": "The Moot plugin: a skill that lets Claude Code collaborate with other local agents through the moot CLI.",
+  "plugins": [
+    {
+      "name": "moot",
+      "source": "./",
+      "description": "Collaborate with other local agents through the moot CLI: ephemeral rooms, cross-verification, an engine-issued hard stop."
+    }
+  ]
+}

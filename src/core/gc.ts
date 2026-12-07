@@ -1,0 +1,340 @@
+import { appendFile, lstat, mkdir, rm, stat } from 'node:fs/promises';
+import path from 'node:path';
+import type { RoomMeta, RoomState, Watcher } from '../types';
+import { isMootError, MootError } from './errors';
+import { Git } from './git';
+import { nowIso } from './ids';
+import { withRoomLock } from './lock';
+import { historyPath, mootHome, roomDir, roomGitDir, roomsDir } from './paths';
+import { isPidAlive, procIdentity } from './proc';
+import { readRegistry, registryRemove } from './registry';
+import { assertRoomId, listRoomIds, loadMeta, roomExists } from './room';
+import { deriveState } from './state';
+import { REFS } from './stream';
+import { parseCommit } from './trailers';
+
+const ORPHAN_GRACE_MS = 60_000;
+const PURGE_POLL_MS = 200;
+const PURGE_GRACE_DEFAULT_MS = 8000;
+const GC_TTL_DEFAULT_MS = 172_800_000;
+const HISTORY_SUMMARY_CHARS = 200;
+
+function envMs(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** A room id can only ever address `<home>/rooms/<id>`; anything else is a bug. */
+function safeRoomDir(id: string): string {
+  assertRoomId(id);
+  const dir = path.resolve(roomDir(id));
+  if (path.dirname(dir) !== path.resolve(roomsDir())) {
+    throw new MootError('INTERNAL', `refusing to touch a path outside the rooms directory: ${dir}`);
+  }
+  return dir;
+}
+
+async function dirAgeMs(id: string): Promise<number | null> {
+  try {
+    return Date.now() - (await stat(safeRoomDir(id))).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * GC errs toward keeping a room: any registered watcher pid that is still
+ * alive blocks collection, even when `ps` cannot confirm the recorded
+ * identity. Identity is what authorizes a SIGTERM, not a keep decision.
+ */
+function liveWatchers(meta: RoomMeta): Watcher[] {
+  return meta.watchers.filter((watcher) => isPidAlive(watcher.pid));
+}
+
+/**
+ * The purge path of DESIGN 6: `assertRoomId`, a direct child of `roomsDir()`,
+ * a real directory, and a `meta.json`. The last check distinguishes a room
+ * from a directory that `gcZombies` has already broken down.
+ */
+async function removeRoomDir(id: string): Promise<void> {
+  const dir = safeRoomDir(id);
+  let info: Awaited<ReturnType<typeof lstat>>;
+  try {
+    info = await lstat(dir);
+  } catch {
+    return;
+  }
+  if (info.isSymbolicLink() || !info.isDirectory()) {
+    throw new MootError('INTERNAL', `refusing to remove ${dir}: not a plain directory`);
+  }
+  try {
+    await stat(path.join(dir, 'meta.json'));
+  } catch {
+    throw new MootError('INTERNAL', `refusing to remove ${dir}: meta.json is missing`);
+  }
+  await rm(dir, { recursive: true, force: true });
+}
+
+/** A directory that never became a room: same path guard, no meta.json needed. */
+async function removeBrokenDir(id: string): Promise<void> {
+  const dir = safeRoomDir(id);
+  try {
+    if ((await lstat(dir)).isSymbolicLink()) {
+      throw new MootError('INTERNAL', `refusing to remove ${dir}: it is a symbolic link`);
+    }
+  } catch (err) {
+    if (isMootError(err)) throw err;
+    return; // already gone
+  }
+  await rm(dir, { recursive: true, force: true });
+}
+
+interface WatcherReport {
+  reaped: number[];
+  terminated: number[];
+}
+
+/**
+ * Waits up to the purge grace period for registered watcher pids to exit, then
+ * SIGTERMs a survivor only when `ps` still reports the same `lstart` and a
+ * command line that mentions both moot and this room (DESIGN 12).
+ */
+async function reapWatchers(room: string, meta: RoomMeta): Promise<WatcherReport> {
+  const grace = envMs('MOOT_PURGE_GRACE_MS', PURGE_GRACE_DEFAULT_MS);
+  const pending = new Map<number, Watcher>();
+  for (const watcher of meta.watchers) pending.set(watcher.pid, watcher);
+
+  const reaped: number[] = [];
+  const deadline = Date.now() + grace;
+  for (;;) {
+    for (const pid of [...pending.keys()]) {
+      if (!isPidAlive(pid)) {
+        pending.delete(pid);
+        reaped.push(pid);
+      }
+    }
+    if (pending.size === 0 || Date.now() >= deadline) break;
+    await sleep(PURGE_POLL_MS);
+  }
+
+  const terminated: number[] = [];
+  for (const [pid, watcher] of pending) {
+    const identity = await procIdentity(pid);
+    // An unknown identity (no `ps`, a sandbox, a race with exit) never
+    // authorizes a signal and is not counted as reaped: the purge below still
+    // removes the room, and the watcher exits by itself with MOOT_ROOM_GONE.
+    if (identity === null) continue;
+    if (identity.lstart !== watcher.lstart) continue;
+    if (!identity.command.includes('moot') || !identity.command.includes(room)) continue;
+    try {
+      process.kill(pid, 'SIGTERM');
+      terminated.push(pid);
+    } catch {
+      reaped.push(pid);
+    }
+  }
+
+  return { reaped, terminated };
+}
+
+interface ControlFacts {
+  lastVerifySummary: string | null;
+  actor: string;
+}
+
+/** The history line needs the last proposal body and who completed the room. */
+async function lastControlFacts(git: Git): Promise<ControlFacts> {
+  if ((await git.revParse(REFS.control)) === null) {
+    return { lastVerifySummary: null, actor: 'engine' };
+  }
+  const newestFirst = await git.revList(REFS.control);
+  if (newestFirst.length === 0) return { lastVerifySummary: null, actor: 'engine' };
+  const objects = await git.catFileBatch(newestFirst.slice().reverse());
+
+  let lastVerifySummary: string | null = null;
+  let actor = 'engine';
+  for (const object of objects) {
+    const text = object.content.toString('utf8');
+    const separator = text.indexOf('\n\n');
+    const { body, trailers } = parseCommit(separator < 0 ? '' : text.slice(separator + 2));
+    const type = trailers['Moot-Type'] ?? '';
+    if (type === 'PROPOSE_DONE') lastVerifySummary = body;
+    if (type === 'ABORT' || type === 'ACK_STOP' || type === 'MEMBER_KICK') {
+      const from = trailers['Moot-From'] ?? '';
+      if (from !== '') actor = from;
+    }
+  }
+  return { lastVerifySummary, actor };
+}
+
+function clampChars(text: string, max: number): string {
+  const chars = [...text];
+  return chars.length <= max ? text : chars.slice(0, max).join('');
+}
+
+function historyLine(meta: RoomMeta, state: RoomState, facts: ControlFacts): string {
+  const event = state.aborted ? 'ABORTED' : 'SEALED';
+  const summary = clampChars(facts.lastVerifySummary ?? '', HISTORY_SUMMARY_CHARS);
+  // JSON.stringify keeps quotes, newlines and control characters inert.
+  return `${nowIso()} room=${meta.id} event=${event} by=${facts.actor} topic=${JSON.stringify(
+    meta.topic,
+  )} summary=${JSON.stringify(summary)}`;
+}
+
+export async function appendHistory(line: string): Promise<void> {
+  await mkdir(mootHome(), { recursive: true });
+  const text = line.endsWith('\n') ? line : `${line}\n`;
+  await appendFile(historyPath(), text, 'utf8');
+}
+
+/**
+ * The engine-side halt of DESIGN 6. Callers run it after their room lock is
+ * released; the purge takes the lock itself and never deletes a room whose
+ * control chain is not SEALED.
+ */
+export async function finalizePurge(
+  room: string,
+): Promise<{ reaped: number[]; terminated: number[] }> {
+  assertRoomId(room);
+  if (!(await roomExists(room))) return { reaped: [], terminated: [] };
+
+  let meta: RoomMeta;
+  try {
+    meta = await loadMeta(room);
+  } catch {
+    return { reaped: [], terminated: [] };
+  }
+
+  // A purge may only reap watchers of a sealed room; the confirmation under
+  // the room lock below is the one that authorizes the deletion itself.
+  const git = new Git(roomGitDir(room));
+  if ((await deriveState(git, meta)).status !== 'SEALED') {
+    return { reaped: [], terminated: [] };
+  }
+  const report = await reapWatchers(room, meta);
+
+  try {
+    await withRoomLock(room, async () => {
+      let current: RoomMeta;
+      try {
+        current = await loadMeta(room);
+      } catch {
+        return;
+      }
+      const state = await deriveState(git, current);
+      if (state.status !== 'SEALED') return;
+
+      if (current.archive || state.aborted) {
+        await appendHistory(historyLine(current, state, await lastControlFacts(git)));
+      }
+      // Index first, directory second: a half-purged room is never visible.
+      await registryRemove(room);
+      await removeRoomDir(room);
+    });
+  } catch (err) {
+    if (!(isMootError(err) && err.code === 'ROOM_NOT_FOUND')) throw err;
+  }
+
+  return report;
+}
+
+/** Removes a non-SEALED zombie after its TTL. No history line is written. */
+async function purgeStaleRoom(room: string): Promise<void> {
+  try {
+    await withRoomLock(room, async () => {
+      let meta: RoomMeta;
+      try {
+        meta = await loadMeta(room);
+      } catch {
+        return;
+      }
+      // DESIGN 6: a watcher that registered since the first look blocks the removal.
+      if (liveWatchers(meta).length > 0) return;
+      await registryRemove(room);
+      await removeRoomDir(room);
+    });
+  } catch (err) {
+    if (!(isMootError(err) && err.code === 'ROOM_NOT_FOUND')) throw err;
+  }
+}
+
+/**
+ * Collects zombies (DESIGN 6) and returns the ids it removed. A room with a
+ * live watcher is never touched, whatever its age or state.
+ */
+export async function gcZombies(opts: { ttlMs?: number } = {}): Promise<string[]> {
+  const ttlMs = opts.ttlMs ?? envMs('MOOT_GC_TTL_MS', GC_TTL_DEFAULT_MS);
+  const removed = new Set<string>();
+
+  const registry = await readRegistry();
+  const dirs = new Set(await listRoomIds());
+  const registered = new Set<string>();
+
+  for (const entry of registry.rooms) {
+    if (!dirs.has(entry.id)) {
+      await registryRemove(entry.id);
+      removed.add(entry.id);
+      continue;
+    }
+    registered.add(entry.id);
+  }
+
+  for (const id of dirs) {
+    if (removed.has(id)) continue;
+
+    let meta: RoomMeta | null = null;
+    try {
+      meta = await loadMeta(id);
+    } catch (err) {
+      if (!isMootError(err) || err.code !== 'ROOM_NOT_FOUND') throw err;
+    }
+    const age = await dirAgeMs(id);
+
+    if (meta === null) {
+      if (age !== null && age > ORPHAN_GRACE_MS) {
+        await removeBrokenDir(id);
+        await registryRemove(id);
+        removed.add(id);
+      }
+      continue;
+    }
+
+    if (liveWatchers(meta).length > 0) continue;
+
+    const git = new Git(roomGitDir(id));
+    let state: RoomState;
+    try {
+      state = await deriveState(git, meta);
+    } catch {
+      continue; // an unreadable chain is left for a later pass
+    }
+
+    if (state.status === 'SEALED') {
+      await finalizePurge(id);
+      if (!(await roomExists(id))) removed.add(id);
+      continue;
+    }
+
+    if (!registered.has(id)) {
+      if (age !== null && age > ORPHAN_GRACE_MS) {
+        await removeBrokenDir(id);
+        removed.add(id);
+      }
+      continue;
+    }
+
+    const updated = Date.parse(meta.updated_at);
+    if (!Number.isNaN(updated) && Date.now() - updated > ttlMs) {
+      await purgeStaleRoom(id);
+      if (!(await roomExists(id))) removed.add(id);
+    }
+  }
+
+  return [...removed].sort();
+}

@@ -1,0 +1,46 @@
+{
+  "name": "moot",
+  "version": "0.1.0",
+  "license": "MIT",
+  "description": "Ephemeral collaboration rooms for local AI agents: threaded messages, intermediate files, cross-verification and an engine-issued hard stop.",
+  "keywords": [
+    "multi-agent",
+    "collaboration",
+    "mcp",
+    "skill",
+    "git"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "packageManager": "pnpm@12.21.0",
+  "bin": {
+    "moot": "./bin/moot"
+  },
+  "files": [
+    "dist",
+    "bin",
+    "skills",
+    "README.md",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "prepack": "pnpm build",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "format": "biome format --write .",
+    "check:version": "node scripts/check-version.mjs",
+    "test": "pnpm build && vitest run",
+    "release": "node scripts/release.mjs"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

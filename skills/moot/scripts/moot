@@ -1,0 +1,35 @@
+#!/bin/sh
+# Portable launcher for the engine shipped with the moot skill: resolve this
+# script through symlinks, then run moot.mjs beside it.
+self=$0
+while [ -L "$self" ]; do
+  target=$(readlink "$self") || break
+  case $target in
+    /*) self=$target ;;
+    *)
+      case $self in
+        */*) self=${self%/*}/$target ;;
+        *) self=$target ;;
+      esac
+      ;;
+  esac
+done
+case $self in
+  */*) here=${self%/*} ;;
+  *) here=. ;;
+esac
+here=$(CDPATH= cd "$here" && pwd -P) || exit 1
+
+# Node choice: MOOT_NODE, then PATH. This file is the same on every machine.
+if [ -n "$MOOT_NODE" ]; then
+  node_bin=$MOOT_NODE
+else
+  node_bin=$(command -v node 2>/dev/null) || node_bin=
+fi
+
+if [ -z "$node_bin" ] || [ ! -f "$node_bin" ] || [ ! -x "$node_bin" ]; then
+  printf '%s\n' 'moot: node not found; install Node 20 or newer or set MOOT_NODE' >&2
+  exit 127
+fi
+
+exec "$node_bin" "$here/moot.mjs" "$@"

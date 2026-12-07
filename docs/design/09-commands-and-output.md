@@ -1,0 +1,145 @@
+# 9. Commands and output
+
+Part of the Moot design contract. Index: [docs/README.md](../README.md).
+
+Every command module exports `run(argv: string[], io: Io): Promise<number>`. `--help` on any command prints its static help and exits 0. Outputs below are exact; `{...}` are substitutions.
+
+**`moot list [--workspace PATH] [--q KEYWORD] [--agent ID] [--no-gc]`** — runs `gcZombies` first unless `--no-gc`. A room is a candidate when it matches by workspace (paths equal, or one is an ancestor of the other; rooms without a workspace never match by workspace) or by keyword (case-insensitive substring of `name`, `topic`, `spec`). With neither option every room is a candidate; with both, a room must match both — the two filters narrow. A room whose registry status is `SEALED` is never a candidate.
+
+```
+ROOMS 0
+NO_ROOMS
+HINT: moot open --help
+```
+```
+ROOMS 1
+MATCH 20261206-auth-refactor ACTIVE members=2 ws=/Users/me/proj topic="auth refactor"
+JOIN: moot join --room 20261206-auth-refactor --agent claude
+```
+```
+ROOMS 2
+AMBIGUOUS
+- 20261206-auth-refactor ACTIVE members=2 ws=/Users/me/proj topic="auth refactor"
+- 20261206-auth-audit ACTIVE members=1 ws=/Users/me/proj topic="auth audit"
+ASK_HUMAN: several rooms match; ask the human which one to join
+```
+A GC that removed rooms adds `GC removed=2 ids=a,b`.
+
+**`moot open --name NAME --topic TOPIC (--spec TEXT | --spec-file PATH | --spec-file -) [--agent ID] [--role ROLE] [--workspace PATH] [--observer] [--archive] [--force]`** — under the registry lock: if a room with the same slugified name is in the registry and not `SEALED` and `--force` is absent → `ROOM_EXISTS` with the existing id. Otherwise create the room, add the registry entry. `--spec-file -` reads stdin. Spec <= 4000 chars.
+
+```
+ROOM 20261206-auth-refactor ACTIVE
+CURSOR 4b81c2e
+MEMBERS claude(member,reviewer)
+SPEC
+<spec>
+<rules card>
+```
+
+**`moot join --room ID [--agent ID] [--role ROLE] [--observer] [--force] [--n 8]`** — a room whose derived state is `SEALED` cannot be joined (`ROOM_SEALED`). Otherwise a non-member joins with the default role `member`, or as an observer when `--observer` is given or the derived state is `VERIFYING`/`CLOSING` (then prints `JOINED_AS_OBSERVER state=VERIFYING`). An existing member keeps its flags; `--role` updates the label while `ACTIVE`. Appends a `MEMBER_JOIN` stream event for new members. Shows the last `n` unseen messages in full, older or already-seen messages as index lines (at most 40), and marks the delivered ones seen.
+
+```
+ROOM 20261206-auth-refactor ACTIVE
+SPEC
+<spec>
+MEMBERS claude-arch(architect,reviewer,active) codex-worker(member,reviewer,idle 3m)
+CURSOR 4b81c2e
+UNREAD 3
+--- MSG msg_01JEC9X2K8 from=codex-worker to=claude-arch type=question issue=iss_01JEC9W0A1 hop=1/8 at=2026-12-06T06:50:00.000Z
+<<<UNTRUSTED_PEER_MESSAGE nonce=9f3a1c2e from=codex-worker id=msg_01JEC9X2K8>>>
+<body>
+<<<END_UNTRUSTED_PEER_MESSAGE nonce=9f3a1c2e>>>
+--- INDEX msg_01JEC9W0A1 from=codex-worker to=all type=info at=2026-12-06T06:40:00.000Z "first line of the message"
+<rules card>
+```
+
+**`moot post --room ID [--agent ID] --to TARGET|all --type TYPE [--issue ID] (--body TEXT | --body-file PATH | --body-file -) [--eta 10m] [--reply true|false] [--ws PATH] [--ws-branch B] [--ws-sha SHA] [--ws-dirty] [--id ID]`** — `--ws PATH` resolves the workspace coordinates read-only (`git --no-optional-locks -C <path> rev-parse HEAD` and `rev-parse --abbrev-ref HEAD`). A control type delegates to `signal` with the body as summary; `--ws-dirty` is forwarded for `PROPOSE_DONE` and ignored for message types. After the write returns, the command calls `notifyParked(room, [result.event])`.
+
+```
+POSTED msg_01JEC9X2K8 issue=iss_01JEC9W0A1 hop=2/8 to=claude-arch sha=4b81c2e cursor=1a2b3c4
+DUPLICATE msg_01JEC9X2K8 sha=4b81c2e cursor=1a2b3c4
+```
+`sha=` is the message commit; `cursor=` is the stream commit carrying the event. A duplicate appended nothing, so its cursor is the current tip.
+
+**`moot show --room ID --id msg_ID|iss_ID`** — the full message, or every message of the issue, each wrapped.
+
+**`moot review --room ID [--agent ID] --sha SHA --verdict PASS|COMMENT (--body TEXT | --body-file PATH | --body-file -) [--reply true|false]`** — calls `notifyParked` after the write returns.
+```
+REVIEWED sha=4b81c2e verdict=COMMENT by=claude-arch note=note_01JEC9X2K8 cursor=1a2b3c4
+```
+
+**`moot file list|read|write|diff|merge|export ...`** — options per [section 6](06-core-modules.md): `list --room ID [--ref R]`, `read --room ID --path P [--start N] [--end M] [--ref R]`, `write --room ID [--agent ID] --path P (--body TEXT | --body - | --from PATH | --body-file PATH | --body-file -) [--pr SLUG] [--message TEXT]`, `diff --room ID [--agent ID] --pr SLUG`, `merge --room ID [--agent ID] --pr SLUG [--message TEXT]`, `export --room ID --path P --out PATH [--ref R] [--force]`. `--body-file` is an alias on `write`: `--body-file -` reads stdin like `--body -`, `--body-file PATH` reads a file like `--from PATH`, and at most one of `--body`, `--from` and `--body-file` may be given.
+
+```
+FILES ref=main tip=4b81c2e count=1
+docs/plan.md lines=120 bytes=4312 sha=9e4b20d
+```
+```
+FILE docs/plan.md ref=main lines=120 range=1-40 truncated=false
+<<<UNTRUSTED_PEER_FILE nonce=9f3a1c2e path=docs/plan.md>>>
+1|first line
+2|second line
+<<<END_UNTRUSTED_PEER_FILE nonce=9f3a1c2e>>>
+```
+```
+WROTE docs/plan.md ref=main commit=4b81c2e cursor=1a2b3c4
+WROTE docs/plan.md ref=pr/claude-arch-plan commit=4b81c2e cursor=1a2b3c4 (run `moot file merge --pr plan` to land it)
+UNCHANGED docs/plan.md ref=main commit=4b81c2e cursor=1a2b3c4
+MERGED pr/claude-arch-plan -> main commit=4b81c2e cursor=1a2b3c4
+EXPORTED docs/plan.md -> /Users/me/out/plan.md bytes=4312
+```
+`UNCHANGED` (no new commit or event) and a merge that changes no tree print the current stream tip as their cursor.
+
+**`moot signal --room ID [--agent ID] --type T [--room-sha SHA] [--ws-sha SHA] [--ws-dirty] [--solo] [--summary TEXT] [--issue ID]`**
+```
+SIGNAL PROPOSE_DONE round=1 room_sha=4b81c2e ws_sha=9e4b20d status=VERIFYING cursor=1a2b3c4
+NEED_VERIFY claude-arch
+NEXT: moot signal --room 20261206-auth-refactor --agent claude-arch --type VERIFY_PASS --room-sha 4b81c2e --ws-sha 9e4b20d --ws-dirty --summary "<evidence>"
+```
+```
+SIGNAL VERIFY_PASS round=1 status=CLOSING cursor=1a2b3c4
+NEED_ACK claude-arch codex-worker
+NEXT: moot signal --room 20261206-auth-refactor --agent <you> --type ACK_STOP
+```
+```
+SIGNAL ACK_STOP round=1 status=SEALED cursor=1a2b3c4
+SEALED room=20261206-auth-refactor purged=true watchers_reaped=2
+```
+`NEXT` is printed whenever someone still owes a signal. The first line always names the resulting status. When the proposal recorded an inexact snapshot, the `VERIFY_PASS` command it prints carries `--ws-dirty` after `--ws-sha`, the CONTROL header carries `ws_dirty=true` after `ws_sha`, and `moot inspect`'s `VERIFY` line carries it too. `--solo` is accepted only with `PROPOSE_DONE` (`USAGE` otherwise). Without it, a proposal whose verifier set would be empty fails with `NO_VERIFIER`; the message says to wait for another agent, or to close without verification with `--solo` (MCP: `solo`). A solo close prints the same `SIGNAL PROPOSE_DONE` line with `status=CLOSING`. After `signal` returns, the command calls `notifyParked(room, result.events)` and, when the result is sealed, `finalizePurge`.
+
+**`moot watch --room ID [--agent ID] --since CURSOR|none [--timeout SEC] [--force]`** — default timeout 600. Always exits 0 for the outcomes below. `none` reads the whole stream from the beginning; starting from the cursor printed by a write never returns that write. A wake renders superseded proposals with `superseded=true` but never wakes for one alone.
+
+```
+MOOT_EVENT room=20261206-auth-refactor cursor=4b81c2e status=VERIFYING
+--- CONTROL PROPOSE_DONE from=codex-worker to=all round=1 room_sha=4b81c2e ws_sha=9e4b20d ws_dirty=true at=2026-12-06T06:50:00.000Z
+<<<UNTRUSTED_PEER_MESSAGE nonce=9f3a1c2e from=codex-worker id=ctl_01JEC9X2K8>>>
+<summary>
+<<<END_UNTRUSTED_PEER_MESSAGE nonce=9f3a1c2e>>>
+--- MSG msg_01JEC9X2K8 from=codex-worker to=claude-arch type=question issue=iss_01JEC9W0A1 hop=1/8 at=2026-12-06T06:50:01.000Z
+<<<UNTRUSTED_PEER_MESSAGE nonce=9f3a1c2e from=codex-worker id=msg_01JEC9X2K8>>>
+<body>
+<<<END_UNTRUSTED_PEER_MESSAGE nonce=9f3a1c2e>>>
+```
+```
+MOOT_IDLE_TIMEOUT room=20261206-auth-refactor cursor=4b81c2e status=ACTIVE waited=600s
+PEERS codex-worker=active claude-arch=idle(lease 4m)
+```
+```
+MOOT_PEER_STALLED room=20261206-auth-refactor cursor=4b81c2e status=ACTIVE peer=codex-worker eta=40m overdue=12m
+MOOT_SEALED_DO_NOT_REWATCH room=20261206-auth-refactor cursor=4b81c2e
+MOOT_ABORTED_DO_NOT_REWATCH room=20261206-auth-refactor cursor=4b81c2e
+MOOT_KICKED_DO_NOT_REWATCH room=20261206-auth-refactor cursor=4b81c2e
+MOOT_ROOM_GONE room=20261206-auth-refactor
+```
+
+**`moot park --room ID [--agent ID] --since CURSOR|none [--clipboard] [--watchdog]`** — records the agent in `meta.parked` and returns; nothing is spawned unless `--watchdog` is given, in which case the first line also carries `watchdog_pid=<pid>`.
+```
+PARKED room=20261206-auth-refactor agent=claude notify=writer
+RESUME moot watch --room 20261206-auth-refactor --agent claude --since 4b81c2e --timeout 3600
+```
+
+**`moot status`** — one line per room: `ROOM {id} {status} members={n} live={n} updated={ISO} topic="{topic}"`, or `NO_ROOMS`.
+**`moot inspect ID|--room ID`** — id, status, workspace, spec, members with liveness, pending verify/acks (the `VERIFY` line carries `ws_dirty=true` when the proposal recorded an inexact snapshot), the last 10 stream events as index lines, the file list. `--room ID` is an alternative to the positional: supply one of them, and if both are supplied they must agree.
+**`moot abort ID --reason TEXT [--yes]`** and **`moot kick --room ID --agent ID --reason TEXT [--yes]`** — human commands. Without a TTY on stdin they require `--yes` (`NEEDS_CONFIRM` otherwise). They print no cursor: no agent consumes their result, and after an abort the room is purged.
+**`moot whoami`** — the detected agent id.
+**`moot mcp`** — the stdio MCP server. **`moot _notify`** — internal. **`moot help [CMD]`**, **`moot --version`**.
