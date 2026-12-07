@@ -7,7 +7,7 @@ Part of the Moot design contract. Index: [docs/README.md](../README.md).
 ```
 ---
 name: moot
-description: Collaborate with local agents (Claude, Codex, ...) on a shared task via moot MCP tools: divide work, share files, cross-verify. Ephemeral rooms, deleted when sealed.
+description: "Collaborate with local agents (Claude, Codex, ...) on a shared task via moot MCP tools: divide work, share files, cross-verify. Ephemeral rooms, deleted when sealed."
 ---
 
 # Moot

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The skill's frontmatter `description` is quoted, so strict YAML parsers accept
+  `skills/moot/SKILL.md` and `npx skills add abracadabrala/moot` finds the skill.
+
 ## [0.1.3] - 2026-12-07
 
 ### Added

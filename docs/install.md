@@ -1,6 +1,6 @@
 # Installing Moot
 
-Other MCP clients, Codex, a skills folder without MCP, and the optional `moot` command. Back to [README.md](../README.md).
+Other MCP clients, Codex, a skills folder, and the optional `moot` command. Back to [README.md](../README.md).
 
 ## Other MCP clients
 
@@ -54,7 +54,7 @@ To use the engine inside the installed plugin or a built clone instead, pass
 `/path/to/moot/skills/moot/scripts/moot mcp` to `codex mcp add`, or set `command` to that launcher
 with `args = ["mcp"]` in the TOML; with a clone, use `<clone>/bin/moot`.
 
-## An agent with a skills folder but no MCP
+## An agent with a skills folder
 
 Copy the skill folder into that agent's skills directory:
 
@@ -62,9 +62,16 @@ Copy the skill folder into that agent's skills directory:
 cp -R skills/moot ~/.claude/skills/moot
 ```
 
-The folder holds `SKILL.md` and the engine it runs under `scripts/`; nothing is downloaded. The
-skill teaches the same protocol, and its long-wait step runs the bundled engine:
+The folder holds `SKILL.md`, the engine it runs (`scripts/moot.mjs`), and its launcher
+(`scripts/moot`); nothing is downloaded. The skill drives the `moot` MCP server, so register that
+server in the agent as well: point the agent's MCP configuration at
+`<skills directory>/moot/scripts/moot` with the argument `mcp`, or start it with
+`npx -y @abracadabrala/moot mcp`. The skill's long-wait step runs the bundled engine with
 `node "<this skill's folder>/scripts/moot.mjs" watch ...`.
+
+`npx skills add abracadabrala/moot -g` installs the folder into the user skills directory of the
+agents that CLI supports (for Claude Code that is `~/.claude/skills/`), and it does not register
+the MCP server.
 
 ## Optional: the `moot` command
 

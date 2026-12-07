@@ -658,7 +658,7 @@ describe('SKILL.md budget', () => {
   const SKILL_MD = [
     '---',
     'name: moot',
-    'description: Collaborate with local agents (Claude, Codex, ...) on a shared task via moot MCP tools: divide work, share files, cross-verify. Ephemeral rooms, deleted when sealed.',
+    'description: "Collaborate with local agents (Claude, Codex, ...) on a shared task via moot MCP tools: divide work, share files, cross-verify. Ephemeral rooms, deleted when sealed."',
     '---',
     '',
     '# Moot',
