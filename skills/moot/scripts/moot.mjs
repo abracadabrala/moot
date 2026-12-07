@@ -22639,8 +22639,10 @@ function parseSkill(raw) {
   const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(raw);
   if (frontmatter === null) return { description: "", body: raw.trim() };
   const descriptionLine = (frontmatter[1] ?? "").split(/\r?\n/).find((line) => line.startsWith("description:"));
+  const value = descriptionLine?.slice("description:".length).trim() ?? "";
+  const quoted4 = /^"(.*)"$/.exec(value) ?? /^'(.*)'$/.exec(value);
   return {
-    description: descriptionLine?.slice("description:".length).trim() ?? "",
+    description: quoted4 === null ? value : quoted4[1] ?? "",
     body: raw.slice(frontmatter[0].length).trim()
   };
 }

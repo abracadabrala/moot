@@ -378,7 +378,7 @@ const FIELD_DESCRIPTIONS: Record<string, string> = {
 };
 
 const SKILL_DESCRIPTION =
-  '"Collaborate with local agents (Claude, Codex, ...) on a shared task via moot MCP tools: divide work, share files, cross-verify. Ephemeral rooms, deleted when sealed."';
+  'Collaborate with local agents (Claude, Codex, ...) on a shared task via moot MCP tools: divide work, share files, cross-verify. Ephemeral rooms, deleted when sealed.';
 
 /** The skill body as the prompt must return it: everything after the frontmatter. */
 async function skillBody(): Promise<string> {

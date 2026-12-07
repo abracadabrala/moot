@@ -190,8 +190,10 @@ function parseSkill(raw: string): SkillText {
   const descriptionLine = (frontmatter[1] ?? '')
     .split(/\r?\n/)
     .find((line) => line.startsWith('description:'));
+  const value = descriptionLine?.slice('description:'.length).trim() ?? '';
+  const quoted = /^"(.*)"$/.exec(value) ?? /^'(.*)'$/.exec(value);
   return {
-    description: descriptionLine?.slice('description:'.length).trim() ?? '',
+    description: quoted === null ? value : (quoted[1] ?? ''),
     body: raw.slice(frontmatter[0].length).trim(),
   };
 }
