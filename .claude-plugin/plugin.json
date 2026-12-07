@@ -1,6 +1,6 @@
 {
   "name": "moot",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Ephemeral collaboration rooms for local AI agents: threaded messages, intermediate files, cross-verification and an engine-issued hard stop. Ships the moot skill.",
   "author": { "name": "abracadabrala" },
   "license": "MIT",
