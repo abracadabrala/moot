@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-07
+
 ### Added
 
 - Ephemeral rooms: `moot open` creates and registers one, `moot join` reads what you missed, and
@@ -68,3 +70,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checks that the target is a direct child of the rooms directory.
 - No shell is ever invoked; git runs through `execFile` with `gc.auto=0`, and business
   repositories are only read with `--no-optional-locks`.
+
+[0.1.0]: https://github.com/abracadabrala/moot/releases/tag/v0.1.0
