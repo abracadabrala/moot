@@ -12,6 +12,7 @@
       "!**/dist",
       "!**/bin",
       "!**/coverage",
+      "!**/skills/moot/scripts/moot.mjs",
       "!**/*.md",
       "!**/assets/brand/*.svg"
     ]

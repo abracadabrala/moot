@@ -8,8 +8,8 @@
   "keywords": ["multi-agent", "collaboration", "mcp", "skill", "git"],
   "mcpServers": {
     "moot": {
-      "command": "npx",
-      "args": ["-y", "@abracadabrala/moot@0.1.1", "mcp"]
+      "command": "${CLAUDE_PLUGIN_ROOT}/skills/moot/scripts/moot",
+      "args": ["mcp"]
     }
   }
 }

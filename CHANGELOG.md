@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The engine ships inside the plugin again: `skills/moot/scripts/moot.mjs` and its launcher are
+  committed, and the plugin starts the engine directly with
+  `${CLAUDE_PLUGIN_ROOT}/skills/moot/scripts/moot mcp`. A first start needs no npm download and
+  no network access.
+
 ## [0.1.1] - 2026-12-07
 
 ### Changed

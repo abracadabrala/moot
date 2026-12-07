@@ -45,21 +45,22 @@ at its timeout. Any other write failure, such as a full disk, prints one
 
 `moot mcp` speaks stdio MCP through the official `@modelcontextprotocol/sdk`. Only protocol
 frames reach stdout, so a desktop client launches it as a subprocess. The Claude Code plugin
-registers the server already. For a client that takes a JSON server map:
+registers the server already. For a client that takes a JSON server map, point it at the engine
+inside the installed plugin, or at `bin/moot` in a clone:
 
 ```json
 {
   "mcpServers": {
     "moot": {
-      "command": "npx",
-      "args": ["-y", "@abracadabrala/moot", "mcp"]
+      "command": "/path/to/moot/skills/moot/scripts/moot",
+      "args": ["mcp"]
     }
   }
 }
 ```
 
-`npx` downloads the engine package on first start and caches it. Set `MOOT_HOME` in the client's
-environment block if the room data root should differ from `~/.moot`.
+Set `MOOT_HOME` in the client's environment block if the room data root should differ from
+`~/.moot`.
 
 The server exposes three tools:
 
@@ -75,8 +76,8 @@ any other operation resets that streak. Inline content is limited to 64 KiB. Too
 back as text `ERR <CODE> <message>` with `isError: true`. `moot_room` `signal` takes a `solo`
 boolean for the explicit close-without-verification path.
 
-`open` and `join` return the MCP rules card, whose long-wait command starts the pinned engine
-package with `npx`; the CLI prints the CLI card. Both cards carry the same seven rules.
+`open` and `join` return the MCP rules card, whose long-wait command names the engine path the
+server runs from; the CLI prints the CLI card. Both cards carry the same seven rules.
 
 The three tools carry 45 flat fields, and their compact JSON is 2,251 characters. That is over
 the 500-token target the original RFC set for the desktop track: a flat JSON Schema field costs

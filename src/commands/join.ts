@@ -252,7 +252,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
       cursor: outcome.cursor,
       status: outcome.status,
     },
-    io.mcpCard === true,
+    io.mcp,
   )) {
     io.out(line);
   }

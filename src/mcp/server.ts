@@ -183,7 +183,7 @@ interface SkillText {
   body: string;
 }
 
-/** The build embeds the skill text, so every prompt answer is self-contained. */
+/** The build embeds the skill text, so the engine is one self-contained file. */
 function parseSkill(raw: string): SkillText {
   const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(raw);
   if (frontmatter === null) return { description: '', body: raw.trim() };
@@ -216,11 +216,11 @@ interface Collector extends Io {
   readonly lines: string[];
 }
 
-function collector(): Collector {
+function collector(engine: string): Collector {
   const lines: string[] = [];
   return {
     lines,
-    mcpCard: true,
+    mcp: { engine },
     out(line: string): void {
       lines.push(line);
     },
@@ -613,12 +613,13 @@ async function callTool(
   name: string,
   argumentsValue: unknown,
   defaultAgent: string,
+  engine: string,
 ): Promise<CallToolResult> {
   const fields = asFields(argumentsValue);
   const op = typeof fields.op === 'string' ? fields.op : '';
   if (!(name === 'moot_msg' && op === 'wait')) await resetWaitStreak(fields, defaultAgent);
 
-  const io = collector();
+  const io = collector(engine);
   try {
     const code = await dispatch(name, fields, io, defaultAgent);
     const text = io.lines.join('\n');
@@ -640,16 +641,26 @@ function readPackageVersion(): string {
         if (typeof version === 'string' && version !== '') return version;
       }
     } catch {
-      // try the next location; the source and the built bundle sit at
-      // different depths
+      // try the next location; the source, the bundle and the shipped engine
+      // sit at different depths
     }
   }
   return '0.0.0';
 }
 
+/**
+ * The absolute path of the engine script this server is running from. The MCP
+ * rules card prints it in the long-wait command, so that command works from
+ * every install route (plugin cache, global install, a clone).
+ */
+function enginePath(): string {
+  return path.resolve(process.argv[1] ?? process.execPath);
+}
+
 /** Serves MCP over stdio until the client closes the transport. */
 export async function runMcp(): Promise<void> {
   const defaultAgent = newServerAgent();
+  const engine = enginePath();
   const skill = parseSkill(skillText);
   const prompt = skillPrompt(skill.description);
   const server = new Server(
@@ -658,7 +669,7 @@ export async function runMcp(): Promise<void> {
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
   server.setRequestHandler(CallToolRequestSchema, async (request) =>
-    callTool(request.params.name, request.params.arguments, defaultAgent),
+    callTool(request.params.name, request.params.arguments, defaultAgent, engine),
   );
   server.setRequestHandler(ListPromptsRequestSchema, async () => ({ prompts: [prompt] }));
   server.setRequestHandler(GetPromptRequestSchema, async (request) => {

@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   escapeUntrusted,
@@ -11,13 +9,6 @@ import {
 } from '../../src/core/render';
 import { MCP_RULES_CARD_TEMPLATE, RULES_CARD_TEMPLATE, rulesCard } from '../../src/core/rules';
 import type { PeerLiveness, StreamEvent } from '../../src/types';
-import { repoRootDir } from '../helpers';
-
-/** The engine pin the plugin, the skill and the MCP card must carry. */
-const PACKAGE_VERSION = (
-  JSON.parse(readFileSync(path.join(repoRootDir(), 'package.json'), 'utf8')) as { version: string }
-).version;
-const ENGINE_PIN = `npx -y @abracadabrala/moot@${PACKAGE_VERSION}`;
 
 const ZWSP = '\u200b';
 const ANGLE_OPEN = '\u27ea'.repeat(3);
@@ -588,9 +579,10 @@ describe('rulesCard', () => {
     expect(estimateTokens(MCP_RULES_CARD_TEMPLATE)).toBeLessThanOrEqual(360);
     expect(
       estimateTokens(
-        rulesCard({ room: ROOM, agent: 'claude', cursor: '4b81c2e', status: 'ACTIVE' }, true).join(
-          '\n',
-        ),
+        rulesCard(
+          { room: ROOM, agent: 'claude', cursor: '4b81c2e', status: 'ACTIVE' },
+          { engine: '/Users/me/.claude/plugins/cache/moot/skills/moot/scripts/moot.mjs' },
+        ).join('\n'),
       ),
     ).toBeLessThanOrEqual(360);
   });
@@ -615,27 +607,35 @@ describe('rulesCard', () => {
     );
   });
 
-  it('serves a separate MCP card that runs the published package with npx', () => {
+  it('serves a separate MCP card with the engine path filled in', () => {
+    const engine = '/Users/me/.claude/plugins/cache/moot/skills/moot/scripts/moot.mjs';
     const mcp = rulesCard(
       { room: ROOM, agent: 'claude', cursor: '4b81c2e', status: 'ACTIVE' },
-      true,
+      { engine },
     );
     expect(mcp).toHaveLength(8);
     expect(mcp[0]).toBe(card[0]);
-    expect(mcp.join('\n')).toContain(
-      `${ENGINE_PIN} watch --room ${ROOM} --agent claude --since 4b81c2e --timeout SEC (180-600)`,
-    );
+    expect(mcp.join('\n')).toContain(`node "${engine}" watch --room ${ROOM} --agent claude`);
     expect(mcp.join('\n')).toContain('moot_msg op=post');
     expect(mcp.join('\n')).toContain('moot_msg op=wait');
     expect(mcp.join('\n')).toContain('moot_file op=write');
     expect(mcp.join('\n')).toContain('moot_room op=signal');
     expect(mcp.join('\n')).toContain('workspace on open');
-    expect(mcp.join('\n')).not.toMatch(/\{(?:room|agent|cursor|status)\}/);
-    expect(mcp.join('\n')).not.toContain('scripts/moot');
-    expect(mcp.join('\n')).not.toMatch(/(?<![-/@\w])moot (?:post|watch|signal) /);
+    expect(mcp.join('\n')).not.toMatch(/\{(?:room|agent|cursor|status|engine)\}/);
+    expect(mcp.join('\n')).not.toMatch(/\bmoot (?:post|watch|signal) /);
     expect(MCP_RULES_CARD_TEMPLATE).toContain(
       'Verifiers are the other members present when you propose; later joiners are read-only observers.',
     );
+  });
+
+  it('escapes a hostile engine path inside the printed command', () => {
+    const mcp = rulesCard(
+      { room: ROOM, agent: 'claude', cursor: '4b81c2e', status: 'ACTIVE' },
+      { engine: '/tmp/a "quoted" $HOME `cmd`\\path/moot.mjs' },
+    );
+    const line = mcp[3] ?? '';
+    expect(line).toContain('node "/tmp/a \\"quoted\\" \\$HOME \\`cmd\\`\\\\path/moot.mjs"');
+    expect(line).not.toContain('\n');
   });
 
   it('cannot be turned into a marker or an extra line by a hostile field', () => {
@@ -667,7 +667,7 @@ describe('SKILL.md budget', () => {
     '',
     '1. Find it: `moot_room` list with `workspace`; one match, join; none, list with `q` from the task; still none, `open` it (task as `spec`); several, ask the human.',
     '2. Omit `agent` unless the human named you; `open`/`join` show it as `me=`.',
-    `3. Use the MCP tools for all room work. \`open\`/\`join\` return the rules; follow them until sealed, then report. Longer waits: background \`${ENGINE_PIN} watch --room ID --agent ME --since CURSOR\`.`,
+    '3. Use the MCP tools for all room work. `open`/`join` return the rules; follow them until sealed, then report. Longer waits: background `node "<this skill\'s folder>/scripts/moot.mjs" watch --room ID --agent ME --since CURSOR`.',
   ].join('\n');
 
   it('is at most 200 estimated tokens', () => {

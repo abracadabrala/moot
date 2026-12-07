@@ -243,7 +243,7 @@ export function renderPeers(peers: PeerLiveness[]): string;
 export function estimateTokens(text: string): number;
 export const RULES_CARD_TEMPLATE: string;      // CLI card, static, section 11
 export const MCP_RULES_CARD_TEMPLATE: string;  // MCP card, static, section 11
-export function rulesCard(ctx: { room: string; agent: string; cursor: string; status: RoomStatus }, mcpCard?: boolean): string[];
+export function rulesCard(ctx: { room: string; agent: string; cursor: string; status: RoomStatus }, mcp?: { engine: string }): string[];
 ```
 
 ### args.ts

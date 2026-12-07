@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import type { CliProcess, CliResult } from '../helpers';
-import { cli, repoRootDir, startCli, useTempHome, waitFor } from '../helpers';
+import { cli, cliEntryPath, repoRootDir, startCli, useTempHome, waitFor } from '../helpers';
 
 /**
  * The timing hooks of DESIGN 4.8. Every watcher in this suite runs with the
@@ -205,14 +205,6 @@ function rulesCardLines(out: string): string[] {
   return card;
 }
 
-/** The engine pin the plugin and the skill must carry; it tracks package.json. */
-async function packageVersion(): Promise<string> {
-  const pkg = JSON.parse(await readFile(path.join(repoRootDir(), 'package.json'), 'utf8')) as {
-    version: string;
-  };
-  return pkg.version;
-}
-
 test('SKILL.md matches DESIGN 11 byte for byte and fits 200 estimated tokens', async () => {
   const root = repoRootDir();
   const skill = await readFile(path.join(root, 'skills', 'moot', 'SKILL.md'), 'utf8');
@@ -254,7 +246,7 @@ test('the rules card fits 360 estimated tokens and substitutes every placeholder
   expect(card[7]?.startsWith('7. ')).toBe(true);
 });
 
-test('the MCP rules card speaks MCP, fits 360 tokens, and names the npm package', async () => {
+test('the MCP rules card speaks MCP, fits 360 tokens, and names the engine', async () => {
   const handle = await startCli(['mcp'], TIMING, { timeoutMs: 20000 });
   try {
     const init = await mcpRequest(handle, 1, 'initialize', {
@@ -281,8 +273,6 @@ test('the MCP rules card speaks MCP, fits 360 tokens, and names the npm package'
     const result = opened.result as { content: { type: string; text?: string }[] };
     const output = result.content.map((item) => item.text ?? '').join('\n');
     const card = rulesCardLines(output);
-    const roomId = roomIdOf(output);
-    const version = await packageVersion();
 
     expect(estimateTokens(card.join('\n'))).toBeLessThanOrEqual(360);
     expect(card).toHaveLength(8);
@@ -293,12 +283,9 @@ test('the MCP rules card speaks MCP, fits 360 tokens, and names the npm package'
     expect(card.join('\n')).toContain(
       'Verifiers are the other members present when you propose; later joiners are read-only observers.',
     );
-    expect(card.join('\n')).toContain(
-      `npx -y @abracadabrala/moot@${version} watch --room ${roomId} --agent alice --since none --timeout SEC (180-600)`,
-    );
-    expect(card.join('\n')).not.toMatch(/\{(?:room|agent|cursor|status)\}/);
-    expect(card.join('\n')).not.toContain('scripts/moot');
-    expect(card.join('\n')).not.toMatch(/(?<![-/@\w])moot (?:post|watch|signal) /);
+    expect(card.join('\n')).toContain(`node "${cliEntryPath()}" watch`);
+    expect(card.join('\n')).not.toMatch(/\{(?:room|agent|cursor|status|engine)\}/);
+    expect(card.join('\n')).not.toMatch(/\bmoot (?:post|watch|signal) /);
   } finally {
     await stopCli(handle);
   }

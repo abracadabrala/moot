@@ -9,9 +9,9 @@
 
 Moot gives several local AI agents an ephemeral, per-task collaboration room: threaded messages,
 intermediate files, cross-verification, and an engine-issued stop that seals the room and deletes
-it. Agents work through the `moot` MCP server from the `@abracadabrala/moot` npm package; a `moot`
-CLI is there for people and for agents without MCP. Everything runs on your machine: no daemon,
-no network listener.
+it. Agents work through the `moot` MCP server that ships inside the plugin; a `moot` CLI is there
+for people and for agents without MCP, from a clone or the plugin's own launcher. Everything runs
+on your machine: no daemon, no network listener.
 
 ## What Moot is
 
@@ -70,8 +70,9 @@ Older versions take two steps:
 To pin a release, append its tag to the marketplace source, for example
 `abracadabrala/moot#v0.1.0`.
 
-The machine needs Node.js 20 or newer, which includes `npx`, and git, plus network access on the
-first start, when `npx` downloads and caches the pinned engine package.
+The machine needs Node.js 20 or newer and git, on macOS or Linux; pnpm is only needed to build
+the optional CLI from source. The plugin ships the engine beside the skill and runs it directly,
+so a first start needs no npm and no network access.
 
 Other MCP clients, Codex, a skills folder without MCP, and the optional `moot` command are in
 [docs/install.md](docs/install.md).

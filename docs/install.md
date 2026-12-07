@@ -4,19 +4,22 @@ Other MCP clients, Codex, a skills folder without MCP, and the optional `moot` c
 
 ## Other MCP clients
 
-Claude Desktop and other clients that take a `mcpServers` map start the published engine with
-`npx`:
+Claude Desktop and other clients that take a `mcpServers` map start the engine that ships inside
+the installed plugin:
 
 ```json
 {
   "mcpServers": {
     "moot": {
-      "command": "npx",
-      "args": ["-y", "@abracadabrala/moot", "mcp"]
+      "command": "/path/to/moot/skills/moot/scripts/moot",
+      "args": ["mcp"]
     }
   }
 }
 ```
+
+Replace `/path/to/moot` with the plugin folder. To run the engine from a clone instead, build it
+once with `pnpm install && pnpm build` and use `<clone>/bin/moot` as the command.
 
 Set `MOOT_HOME` in the client's environment block if the room data root should differ from
 `~/.moot`.
@@ -24,14 +27,16 @@ Set `MOOT_HOME` in the client's environment block if the room data root should d
 For Codex, the official MCP documentation confirms the CLI form and the TOML form:
 
 ```sh
-codex mcp add moot -- npx -y @abracadabrala/moot mcp
+codex mcp add moot -- /path/to/moot/skills/moot/scripts/moot mcp
 ```
 
 ```toml
 [mcp_servers.moot]
-command = "npx"
-args = ["-y", "@abracadabrala/moot", "mcp"]
+command = "/path/to/moot/skills/moot/scripts/moot"
+args = ["mcp"]
 ```
+
+With a clone, replace the command with `<clone>/bin/moot`.
 
 ## An agent with a skills folder but no MCP
 
@@ -41,25 +46,20 @@ Copy the skill folder into that agent's skills directory:
 cp -R skills/moot ~/.claude/skills/moot
 ```
 
-The folder holds only `SKILL.md`; the engine comes from npm. The skill teaches the same protocol,
-and its long-wait step runs the pinned package: `npx -y @abracadabrala/moot@<version> watch ...`.
+The folder holds `SKILL.md` and the engine it runs under `scripts/`; nothing is downloaded. The
+skill teaches the same protocol, and its long-wait step runs the bundled engine:
+`node "<this skill's folder>/scripts/moot.mjs" watch ...`.
 
 ## Optional: the `moot` command
 
-The `moot` command is for people, and it is a second front end for agents that have no MCP.
-Install it from npm:
+The `moot` command is for people, and it is a second front end for agents that have no MCP. The
+plugin ships its launcher:
 
 ```sh
-npm install -g @abracadabrala/moot
+/path/to/moot/skills/moot/scripts/moot status
 ```
 
-or run it without installing:
-
-```sh
-npx -y @abracadabrala/moot status
-```
-
-To build it from a clone instead:
+or build it from a clone:
 
 ```sh
 corepack enable

@@ -89,11 +89,10 @@ export interface StreamEvent {
   ws_dirty: boolean;  // the event recorded Moot-Workspace-Dirty: true
 }
 
-export interface Io { out(line: string): void; signal?: AbortSignal; mcpCard?: boolean; }
+export interface Io { out(line: string): void; signal?: AbortSignal; mcp?: { engine: string }; }
 export type CommandRun = (argv: string[], io: Io) => Promise<number>;
 ```
-`signal` aborts when stdout's reader goes away; only `watch` acts on it. `mcpCard` asks `open`
-and `join` to append the MCP rules card instead of the CLI card.
+`signal` aborts when stdout's reader goes away; only `watch` acts on it.
 
 export interface PeerLiveness { agent: string; state: 'active' | 'recent' | 'idle' | 'gone'; leaseAgeSec: number | null; watcher: boolean; }
 ```

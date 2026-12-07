@@ -93,10 +93,11 @@ export interface Io {
    */
   signal?: AbortSignal;
   /**
-   * Set by the MCP server: `open` and `join` append the MCP rules card. The
-   * CLI leaves it unset and appends the CLI card.
+   * Set by the MCP server: `open` and `join` append the MCP rules card, whose
+   * long-wait command names this absolute engine path. The CLI leaves it unset
+   * and appends the CLI card.
    */
-  mcpCard?: boolean;
+  mcp?: { engine: string };
 }
 export type CommandRun = (argv: string[], io: Io) => Promise<number>;
 

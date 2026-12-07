@@ -9,4 +9,4 @@ Ephemeral rooms for local multi-agent work via the `moot` MCP server. The reques
 
 1. Find it: `moot_room` list with `workspace`; one match, join; none, list with `q` from the task; still none, `open` it (task as `spec`); several, ask the human.
 2. Omit `agent` unless the human named you; `open`/`join` show it as `me=`.
-3. Use the MCP tools for all room work. `open`/`join` return the rules; follow them until sealed, then report. Longer waits: background `npx -y @abracadabrala/moot@0.1.1 watch --room ID --agent ME --since CURSOR`.
+3. Use the MCP tools for all room work. `open`/`join` return the rules; follow them until sealed, then report. Longer waits: background `node "<this skill's folder>/scripts/moot.mjs" watch --room ID --agent ME --since CURSOR`.

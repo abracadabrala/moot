@@ -144,7 +144,7 @@ function readVersion(): string {
         if (typeof version === 'string' && version !== '') return version;
       }
     } catch {
-      // try the next location; the source and the built bundle sit at
+      // try the next location; the bundle and the shipped engine sit at
       // different depths
     }
   }
