@@ -1,6 +1,6 @@
 {
   "name": "@abracadabrala/moot",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "license": "MIT",
   "description": "Ephemeral collaboration rooms for local AI agents: threaded messages, intermediate files, cross-verification and an engine-issued hard stop.",
   "repository": {

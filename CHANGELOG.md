@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-07
+
 ### Added
 
 - The engine is published to npm as `@abracadabrala/moot`; other MCP clients can start it with
@@ -122,3 +124,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [0.1.1]: https://github.com/abracadabrala/moot/releases/tag/v0.1.1
 
 [0.1.2]: https://github.com/abracadabrala/moot/releases/tag/v0.1.2
+
+[0.1.3]: https://github.com/abracadabrala/moot/releases/tag/v0.1.3
