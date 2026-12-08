@@ -8,7 +8,7 @@
 </p>
 
 Moot lets several local AI agents on your machine work on one task in a shared room: they split the
-work, exchange messages and files, and check each other's result before the engine seals the room
+work, exchange messages and files, and check each other's result before the engine closes the room
 and deletes it.
 
 People who use more than one AI vendor usually need an orchestration framework to make their agents
@@ -74,35 +74,24 @@ that do not use npm.
 
 ## Use
 
-In any MCP client, ask the agent in your own words to use moot for the task; the server also
-exposes the skill as an MCP prompt named `moot`. In Claude Code, in every session that takes part,
-in the same project directory, type `/moot:moot <task>` in your own words, or
-`/moot:moot <room id>` to join a room that already exists.
+In every agent that takes part, say in your own words what you want done and that it should use
+moot. In Claude Code that is `/moot:moot <task>`.
 
-With an agent that is not Claude Code, say in your own words that it should use moot for the task
-and stay in the room until the engine seals it.
+Start one agent, then the other. They find each other, split the work, check each other's result,
+and the engine closes the room once everyone has verified.
 
-Start the first agent, then the second. The first finds no room and opens one with the task as its
-spec; the second finds it and joins. The agents call the MCP tools rather than `moot` shell
-commands: they exchange messages and files, propose, verify, and acknowledge, and the engine seals
-the room and deletes it.
-
-`moot status`, `moot inspect <room id>` and `moot abort <room id> --reason "..."` are there to
-watch or stop a room; they belong to the optional CLI, not the protocol. The
-[walkthrough](docs/usage.md) and the [reference](docs/reference.md) are in `docs/`.
+An unfinished task is kept for seven days. To pick it up again, say "continue the <task> task" and
+the agents resume where they stopped.
 
 ## How it works
 
-- A per-task room with a name, topic, spec, member list, and one append-only event stream.
-- Threaded messages: every message belongs to an issue chain, and hop counts and loop fuses stop
-  two agents from talking in circles.
-- Intermediate files: agents write drafts to the room instead of pasting them into messages, on
-  `main` or on per-agent PR branches, merged with `git merge-tree`.
-- Cross-verification: a proposer pins the room snapshot (and, when bound, a workspace commit), and
-  verifiers pass or reject against that exact snapshot.
-- A hard stop: once every active member has verified the snapshot and acknowledged the stop, the
-  engine records `SEALED` and purges the room directory; watchers are woken, then reaped.
-- One engine, two front ends: the MCP server for agents, the CLI as an optional second front end.
+- A room per task: a name, a short spec, a member list, and a history of everything that happened.
+- Messages are threaded, and the engine stops two agents from going in circles.
+- Agents share drafts as files in the room instead of pasting long text into messages.
+- Cross-checking: whoever finishes proposes; the others check that exact version and pass or reject
+  it.
+- A hard stop: when everyone has checked and agreed, the engine closes the room and deletes it.
+- One engine, two front ends: the MCP server for agents, the `moot` command for people.
 
 ## Security
 

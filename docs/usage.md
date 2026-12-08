@@ -9,9 +9,9 @@ The optional CLI walkthrough, how a room works, and verification and the hard st
 - Not a sandbox: agents keep their own shell and filesystem rights. See
   [Security model](../SECURITY.md#security-model).
 - Not a code review engine: `moot review` attaches notes to room commits; it computes no diffs.
-- Not durable storage: a room whose agents have all gone stays dormant for seven days and can be
-  resumed by task with `moot list --dormant`; a sealed room is deleted at once. `--archive` leaves a
-  one-line summary in `history.log`, and an abort always does.
+- Not durable storage: a finished room is deleted at once; an unfinished one is kept for seven days
+  so the agents can resume it; `--archive` keeps a one-line summary of a finished room in
+  `history.log`.
 - Not a worktree manager: Moot reads workspace coordinates and never writes to them.
 
 ## Walkthrough: the optional CLI route
