@@ -644,7 +644,8 @@ describe('mcp over stdio', () => {
       await client.call('moot_room', { op: 'list', q: 'rules card', agent: 'alice' }),
     );
     expect(listed).toContain('ROOMS 1');
-    expect(listed).toContain(`MATCH ${room} ACTIVE members=1 ws=none topic="rules card"`);
+    expect(listed).toContain(`MATCH ${room} ACTIVE members=1 live=`);
+    expect(listed).toContain('ws=none topic="rules card"');
     expect(listed).toContain(`JOIN: moot join --room ${room} --agent alice`);
 
     const noMatch = expectOk(await client.call('moot_room', { op: 'list', q: 'no-such-keyword' }));

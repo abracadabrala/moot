@@ -6,9 +6,13 @@ import {
   parseArgs,
   rejectUnexpectedPositional,
 } from '../args';
+import { liveWatcherCount, newestActivityMs } from '../core/activity';
 import { gcZombies } from '../core/gc';
+import { Git } from '../core/git';
+import { isTermMatch, matchTerms, type TermMatch } from '../core/matching';
+import { roomGitDir } from '../core/paths';
 import { type RegistryEntry, readRegistry } from '../core/registry';
-import { escapeUntrusted } from '../core/render';
+import { escapeUntrusted, formatLastActivity } from '../core/render';
 import { loadMeta } from '../core/room';
 import { resolveAgent } from '../core/state';
 import type { Io, RoomMeta } from '../types';
@@ -22,11 +26,6 @@ function workspaceMatches(query: string, roomWorkspace: string | null): boolean 
   return b.startsWith(`${a}${path.sep}`) || a.startsWith(`${b}${path.sep}`);
 }
 
-function keywordMatches(keyword: string, name: string, topic: string, spec: string): boolean {
-  const needle = keyword.toLowerCase();
-  return [name, topic, spec].some((text) => text.toLowerCase().includes(needle));
-}
-
 /** Peer text is escaped before display; a line break never splits a record. */
 function field(value: string): string {
   return escapeUntrusted(value).replace(/\r\n|\n|\r/g, ' ');
@@ -35,6 +34,7 @@ function field(value: string): string {
 interface Candidate {
   entry: RegistryEntry;
   meta: RoomMeta | null;
+  score: TermMatch;
 }
 
 function memberCount(meta: RoomMeta | null): number {
@@ -42,11 +42,27 @@ function memberCount(meta: RoomMeta | null): number {
   return Object.values(meta.members).filter((member) => !member.kicked).length;
 }
 
-function matchLine(candidate: Candidate): string {
+function updatedMs(entry: RegistryEntry): number {
+  const parsed = Date.parse(entry.updated_at);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+async function lastLabel(candidate: Candidate): Promise<string> {
+  const { entry, meta } = candidate;
+  const newest =
+    meta === null
+      ? Date.parse(entry.updated_at)
+      : await newestActivityMs(new Git(roomGitDir(entry.id)), meta);
+  return formatLastActivity(Date.now() - newest);
+}
+
+async function matchLine(candidate: Candidate): Promise<string> {
   const { entry, meta } = candidate;
   const ws = entry.workspace === null ? 'none' : field(entry.workspace);
+  const live = meta === null ? 0 : await liveWatcherCount(meta);
+  const last = await lastLabel(candidate);
   return (
-    `${field(entry.id)} ${entry.status} members=${memberCount(meta)} ` +
+    `${field(entry.id)} ${entry.status} members=${memberCount(meta)} live=${live} last=${last} ` +
     `ws=${ws} topic="${field(entry.topic)}"`
   );
 }
@@ -76,9 +92,21 @@ export async function run(argv: string[], io: Io): Promise<number> {
     const spec = meta?.spec ?? '';
 
     if (workspace !== undefined && !workspaceMatches(workspace, entry.workspace)) continue;
-    if (keyword !== undefined && !keywordMatches(keyword, entry.name, entry.topic, spec)) continue;
-    candidates.push({ entry, meta });
+    const score =
+      keyword === undefined
+        ? { matched: 0, total: 0 }
+        : matchTerms(keyword, [entry.name, entry.topic, spec]);
+    if (keyword !== undefined && !isTermMatch(score)) continue;
+    candidates.push({ entry, meta, score });
   }
+
+  // More shared terms first, then the most recently updated room.
+  candidates.sort(
+    (a, b) =>
+      b.score.matched - a.score.matched ||
+      updatedMs(b.entry) - updatedMs(a.entry) ||
+      a.entry.id.localeCompare(b.entry.id),
+  );
 
   io.out(`ROOMS ${candidates.length}`);
 
@@ -86,11 +114,11 @@ export async function run(argv: string[], io: Io): Promise<number> {
     io.out('NO_ROOMS');
     io.out('HINT: moot open --help');
   } else if (candidates.length === 1) {
-    io.out(`MATCH ${matchLine(candidates[0])}`);
+    io.out(`MATCH ${await matchLine(candidates[0])}`);
     io.out(`JOIN: moot join --room ${candidates[0].entry.id} --agent ${agent}`);
   } else {
     io.out('AMBIGUOUS');
-    for (const candidate of candidates) io.out(`- ${matchLine(candidate)}`);
+    for (const candidate of candidates) io.out(`- ${await matchLine(candidate)}`);
     io.out('ASK_HUMAN: several rooms match; ask the human which one to join');
   }
 

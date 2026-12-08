@@ -15,6 +15,8 @@ src/
   core/
     paths.ts errors.ts ids.ts lock.ts git.ts trailers.ts
     stream.ts            refs + unified event chain
+    matching.ts          keyword-term matching for room discovery
+    activity.ts          live watcher count and newest room activity
     room.ts              meta.json, members, leases, watchers
     registry.ts          registry.json
     render.ts rules.ts   compact text output, untrusted wrapping, static rules cards

@@ -4,7 +4,11 @@ Part of the Moot design contract. Index: [docs/README.md](../README.md).
 
 Every command module exports `run(argv: string[], io: Io): Promise<number>`. `--help` on any command prints its static help and exits 0. Outputs below are exact; `{...}` are substitutions.
 
-**`moot list [--workspace PATH] [--q KEYWORD] [--agent ID] [--no-gc]`** — runs `gcZombies` first unless `--no-gc`. A room is a candidate when it matches by workspace (paths equal, or one is an ancestor of the other; rooms without a workspace never match by workspace) or by keyword (case-insensitive substring of `name`, `topic`, `spec`). With neither option every room is a candidate; with both, a room must match both — the two filters narrow. A room whose registry status is `SEALED` is never a candidate.
+**`moot list [--workspace PATH] [--q KEYWORD] [--agent ID] [--no-gc]`** — runs `gcZombies` first unless `--no-gc`. A room is a candidate when it matches by workspace (paths equal, or one is an ancestor of the other; rooms without a workspace never match by workspace) or by keyword terms. With neither option every room is a candidate; with both, a room must match both — the two filters narrow. A room whose registry status is `SEALED` is never a candidate.
+
+Keyword matching works on units. Normalize a text with NFKC and lowercase it; every run of CJK characters (Han, Hiragana, Katakana, Hangul) contributes its single character when the run has one, otherwise its overlapping two-character bigrams; every run of ASCII letters or digits contributes itself only when it has two or more characters; duplicate units collapse. A room's unit set is built from `name`, `topic` and `spec`. For a query, let `Q` be its deduplicated unit list and `matched` the number of units in `Q` that the room has. The room matches when `(Q.length <= 2 && matched === Q.length) || (matched >= 2 && matched / Q.length >= 0.34)`. A query with no usable unit (for example only punctuation) falls back to the case-insensitive substring test of `name`, `topic` and `spec`. Candidates are ranked by more matched units first, then by the most recent `updated_at`; ties keep id order.
+
+Every room line carries two more fields after `members=`: `live=` is the number of agents with a live watcher (pid alive and its `ps` identity still matches; an unknown identity counts as live, and a broken `meta.json` prints `live=0`), and `last=` is the time since the newer of `meta.updated_at` and the committer date of the `refs/moot/stream` tip (a room without a stream or with an unreadable one uses `meta.updated_at`). `last=` prints `now` under 60 seconds, then `Nm`, `Nh` or `Nd`.
 
 ```
 ROOMS 0
@@ -13,14 +17,14 @@ HINT: moot open --help
 ```
 ```
 ROOMS 1
-MATCH 20261206-auth-refactor ACTIVE members=2 ws=/Users/me/proj topic="auth refactor"
+MATCH 20261206-auth-refactor ACTIVE members=2 live=1 last=14h ws=/Users/me/proj topic="auth refactor"
 JOIN: moot join --room 20261206-auth-refactor --agent claude
 ```
 ```
 ROOMS 2
 AMBIGUOUS
-- 20261206-auth-refactor ACTIVE members=2 ws=/Users/me/proj topic="auth refactor"
-- 20261206-auth-audit ACTIVE members=1 ws=/Users/me/proj topic="auth audit"
+- 20261206-auth-refactor ACTIVE members=2 live=1 last=14h ws=/Users/me/proj topic="auth refactor"
+- 20261206-auth-audit ACTIVE members=1 live=0 last=35m ws=/Users/me/proj topic="auth audit"
 ASK_HUMAN: several rooms match; ask the human which one to join
 ```
 A GC that removed rooms adds `GC removed=2 ids=a,b`.
@@ -138,7 +142,7 @@ PARKED room=20261206-auth-refactor agent=claude notify=writer
 RESUME moot watch --room 20261206-auth-refactor --agent claude --since 4b81c2e --timeout 3600
 ```
 
-**`moot status [--no-gc]`** — runs `gcZombies` first unless `--no-gc`, then prints one line per room: `ROOM {id} {status} members={n} live={n} updated={ISO} topic="{topic}"`, or `NO_ROOMS`. A GC that removed rooms adds `GC removed=...`.
+**`moot status [--no-gc]`** — runs `gcZombies` first unless `--no-gc`, then prints one line per room: `ROOM {id} {status} members={n} live={n} last={age} updated={ISO} topic="{topic}"`, or `NO_ROOMS`. `live=` and `last=` follow the same rules as on `moot list`. A GC that removed rooms adds `GC removed=...`.
 **`moot inspect ID|--room ID`** — id, status, workspace, spec, members with liveness, pending verify/acks (the `VERIFY` line carries `ws_dirty=true` when the proposal recorded an inexact snapshot), the last 10 stream events as index lines, the file list. `--room ID` is an alternative to the positional: supply one of them, and if both are supplied they must agree.
 **`moot abort ID --reason TEXT [--yes]`** and **`moot kick --room ID --agent ID --reason TEXT [--yes]`** — human commands. Without a TTY on stdin they require `--yes` (`NEEDS_CONFIRM` otherwise). They print no cursor: no agent consumes their result, and after an abort the room is purged.
 **`moot whoami`** — the detected agent id.

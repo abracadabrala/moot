@@ -7530,6 +7530,14 @@ var Git = class _Git {
     const sha = stdout.trim();
     return SHA.test(sha) ? sha : null;
   }
+  /** The committer time of the commit a ref names, or null for a missing ref. */
+  async committerTime(ref) {
+    const { code, stdout } = await this.run(["log", "-1", "--format=%ct", ref]);
+    if (code !== 0) return null;
+    const seconds = Number.parseInt(stdout.trim(), 10);
+    if (!Number.isInteger(seconds) || seconds < 0) return null;
+    return new Date(seconds * 1e3);
+  }
   async commitTree(opts) {
     const args = ["commit-tree", opts.tree];
     for (const parent of opts.parents) args.push("-p", parent);
@@ -8035,6 +8043,14 @@ function formatAge(seconds) {
   if (age < SECONDS_PER_MINUTE) return `${age}s`;
   if (age < SECONDS_PER_HOUR) return `${Math.floor(age / SECONDS_PER_MINUTE)}m`;
   return `${Math.floor(age / SECONDS_PER_HOUR)}h`;
+}
+function formatLastActivity(ageMs2) {
+  if (!Number.isFinite(ageMs2) || ageMs2 < SECONDS_PER_MINUTE * 1e3) return "now";
+  const minutes = Math.floor(ageMs2 / (SECONDS_PER_MINUTE * 1e3));
+  if (minutes < SECONDS_PER_MINUTE) return `${minutes}m`;
+  const hours = Math.floor(minutes / SECONDS_PER_MINUTE);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
 }
 function peerField(peer) {
   const agent = oneLine2(peer.agent);
@@ -12146,16 +12162,76 @@ async function run7(argv, io2) {
 
 // src/commands/list.ts
 import path10 from "node:path";
+
+// src/core/activity.ts
+async function liveWatcherCount(meta2) {
+  const live = /* @__PURE__ */ new Set();
+  for (const watcher of meta2.watchers) {
+    if (live.has(watcher.agent)) continue;
+    if (meta2.members[watcher.agent] === void 0) continue;
+    if (!isPidAlive(watcher.pid)) continue;
+    if (watcher.lstart === "") {
+      live.add(watcher.agent);
+      continue;
+    }
+    const identity = await procIdentity(watcher.pid);
+    if (identity === null || identity.lstart === watcher.lstart) live.add(watcher.agent);
+  }
+  return live.size;
+}
+async function newestActivityMs(git, meta2) {
+  const updated = Date.parse(meta2.updated_at);
+  let newest = Number.isNaN(updated) ? 0 : updated;
+  const stream = await git.committerTime(REFS.stream);
+  if (stream !== null) newest = Math.max(newest, stream.getTime());
+  return newest;
+}
+
+// src/core/matching.ts
+var CJK_RUN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
+var ASCII_RUN = /[a-z0-9]+/g;
+function termUnits(text) {
+  const normalized = text.normalize("NFKC").toLowerCase();
+  const units = /* @__PURE__ */ new Set();
+  for (const match of normalized.matchAll(CJK_RUN)) {
+    const run19 = [...match[0]];
+    if (run19.length === 1) {
+      units.add(run19[0]);
+      continue;
+    }
+    for (let index = 0; index + 1 < run19.length; index += 1) {
+      units.add(`${run19[index]}${run19[index + 1]}`);
+    }
+  }
+  for (const match of normalized.matchAll(ASCII_RUN)) {
+    if (match[0].length >= 2) units.add(match[0]);
+  }
+  return [...units];
+}
+function matchTerms(query, fields) {
+  const units = termUnits(query);
+  if (units.length === 0) {
+    const needle = query.toLowerCase();
+    const found = fields.some((text) => text.toLowerCase().includes(needle));
+    return { matched: found ? 1 : 0, total: 0 };
+  }
+  const haystack = new Set(termUnits(fields.join("\n")));
+  const matched = units.filter((unit) => haystack.has(unit)).length;
+  return { matched, total: units.length };
+}
+function isTermMatch(match) {
+  if (match.total === 0) return match.matched > 0;
+  if (match.total <= 2) return match.matched === match.total;
+  return match.matched >= 2 && match.matched / match.total >= 0.34;
+}
+
+// src/commands/list.ts
 function workspaceMatches(query, roomWorkspace) {
   if (roomWorkspace === null) return false;
   const a = path10.resolve(query);
   const b = path10.resolve(roomWorkspace);
   if (a === b) return true;
   return b.startsWith(`${a}${path10.sep}`) || a.startsWith(`${b}${path10.sep}`);
-}
-function keywordMatches(keyword, name, topic, spec) {
-  const needle = keyword.toLowerCase();
-  return [name, topic, spec].some((text) => text.toLowerCase().includes(needle));
 }
 function field3(value) {
   return escapeUntrusted(value).replace(/\r\n|\n|\r/g, " ");
@@ -12164,10 +12240,21 @@ function memberCount(meta2) {
   if (meta2 === null) return 0;
   return Object.values(meta2.members).filter((member) => !member.kicked).length;
 }
-function matchLine(candidate) {
+function updatedMs(entry) {
+  const parsed = Date.parse(entry.updated_at);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+async function lastLabel(candidate) {
+  const { entry, meta: meta2 } = candidate;
+  const newest = meta2 === null ? Date.parse(entry.updated_at) : await newestActivityMs(new Git(roomGitDir(entry.id)), meta2);
+  return formatLastActivity(Date.now() - newest);
+}
+async function matchLine(candidate) {
   const { entry, meta: meta2 } = candidate;
   const ws = entry.workspace === null ? "none" : field3(entry.workspace);
-  return `${field3(entry.id)} ${entry.status} members=${memberCount(meta2)} ws=${ws} topic="${field3(entry.topic)}"`;
+  const live = meta2 === null ? 0 : await liveWatcherCount(meta2);
+  const last = await lastLabel(candidate);
+  return `${field3(entry.id)} ${entry.status} members=${memberCount(meta2)} live=${live} last=${last} ws=${ws} topic="${field3(entry.topic)}"`;
 }
 async function run8(argv, io2) {
   const parsed = parseArgs(argv, ["gc"]);
@@ -12185,19 +12272,23 @@ async function run8(argv, io2) {
     const meta2 = await loadMeta(entry.id).catch(() => null);
     const spec = meta2?.spec ?? "";
     if (workspace !== void 0 && !workspaceMatches(workspace, entry.workspace)) continue;
-    if (keyword !== void 0 && !keywordMatches(keyword, entry.name, entry.topic, spec)) continue;
-    candidates.push({ entry, meta: meta2 });
+    const score = keyword === void 0 ? { matched: 0, total: 0 } : matchTerms(keyword, [entry.name, entry.topic, spec]);
+    if (keyword !== void 0 && !isTermMatch(score)) continue;
+    candidates.push({ entry, meta: meta2, score });
   }
+  candidates.sort(
+    (a, b) => b.score.matched - a.score.matched || updatedMs(b.entry) - updatedMs(a.entry) || a.entry.id.localeCompare(b.entry.id)
+  );
   io2.out(`ROOMS ${candidates.length}`);
   if (candidates.length === 0) {
     io2.out("NO_ROOMS");
     io2.out("HINT: moot open --help");
   } else if (candidates.length === 1) {
-    io2.out(`MATCH ${matchLine(candidates[0])}`);
+    io2.out(`MATCH ${await matchLine(candidates[0])}`);
     io2.out(`JOIN: moot join --room ${candidates[0].entry.id} --agent ${agent}`);
   } else {
     io2.out("AMBIGUOUS");
-    for (const candidate of candidates) io2.out(`- ${matchLine(candidate)}`);
+    for (const candidate of candidates) io2.out(`- ${await matchLine(candidate)}`);
     io2.out("ASK_HUMAN: several rooms match; ask the human which one to join");
   }
   if (removed.length > 0) {
@@ -23206,21 +23297,6 @@ async function run16(argv, _io) {
 function oneLine5(text) {
   return escapeUntrusted(text).replace(/\r\n|\n|\r/g, " ");
 }
-async function liveCount(meta2) {
-  const live = /* @__PURE__ */ new Set();
-  for (const watcher of meta2.watchers) {
-    if (live.has(watcher.agent)) continue;
-    if (meta2.members[watcher.agent] === void 0) continue;
-    if (!isPidAlive(watcher.pid)) continue;
-    if (watcher.lstart === "") {
-      live.add(watcher.agent);
-      continue;
-    }
-    const identity = await procIdentity(watcher.pid);
-    if (identity === null || identity.lstart === watcher.lstart) live.add(watcher.agent);
-  }
-  return live.size;
-}
 async function run17(argv, io2) {
   const parsed = parseArgs(argv, ["gc"]);
   assertKnownOpts(parsed, ["gc"]);
@@ -23235,9 +23311,10 @@ async function run17(argv, io2) {
       const git = new Git(roomGitDir(entry.id));
       const state = await deriveState(git, meta2);
       const members2 = Object.values(meta2.members).filter((member) => !member.kicked).length;
-      const live = await liveCount(meta2);
+      const live = await liveWatcherCount(meta2);
+      const last = formatLastActivity(Date.now() - await newestActivityMs(git, meta2));
       io2.out(
-        `ROOM ${entry.id} ${state.status} members=${members2} live=${live} updated=${meta2.updated_at} topic="${oneLine5(meta2.topic)}"`
+        `ROOM ${entry.id} ${state.status} members=${members2} live=${live} last=${last} updated=${meta2.updated_at} topic="${oneLine5(meta2.topic)}"`
       );
       printed += 1;
     } catch {

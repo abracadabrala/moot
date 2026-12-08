@@ -8,6 +8,7 @@ import { run as whoamiRun } from '../../src/commands/whoami';
 import { MootError } from '../../src/core/errors';
 import { Git } from '../../src/core/git';
 import { newUlid, nowIso } from '../../src/core/ids';
+import { isTermMatch, matchTerms, termUnits } from '../../src/core/matching';
 import { roomDir, roomGitDir } from '../../src/core/paths';
 import { readRegistry, registryRequire, registryUpdate } from '../../src/core/registry';
 import {
@@ -418,6 +419,137 @@ describe('join', () => {
   });
 });
 
+describe('term matching', () => {
+  // Room A: name=xmas-secret-greeting, topic about an anonymous Christmas
+  // greeting email site. Room B: name=christmas-letter, topic about an
+  // anonymous Christmas greeting email site.
+  const fromCodePoints = (...points: number[]): string => String.fromCodePoint(...points);
+  const A_TOPIC = fromCodePoints(
+    0x8bc4,
+    0x4f30,
+    0x201c,
+    0x5e73,
+    0x5b89,
+    0x591c,
+    0x2f,
+    0x5723,
+    0x8bde,
+    0x8282,
+    0x533f,
+    0x540d,
+    0x4ee3,
+    0x53d1,
+    0x795d,
+    0x798f,
+    0x90ae,
+    0x4ef6,
+    0x201d,
+    0x7f51,
+    0x7ad9,
+    0x7684,
+    0x53ef,
+    0x884c,
+    0x6027,
+    0x4e0e,
+    0x5173,
+    0x952e,
+    0x8bcd,
+    0x9700,
+    0x6c42,
+    0x70ed,
+    0x5ea6,
+  );
+  const B_TOPIC = fromCodePoints(
+    0x533f,
+    0x540d,
+    0x5723,
+    0x8bde,
+    0x795d,
+    0x798f,
+    0x90ae,
+    0x4ef6,
+    0x7ad9,
+  );
+  const Q_XMAS = fromCodePoints(0x5723, 0x8bde);
+  const Q_XMAS_GREETING = fromCodePoints(0x5723, 0x8bde, 0x795d, 0x798f, 0x90ae, 0x4ef6, 0x7ad9);
+  const Q_ANON_XMAS_GREETING = fromCodePoints(
+    0x533f,
+    0x540d,
+    0x5723,
+    0x8bde,
+    0x795d,
+    0x798f,
+    0x90ae,
+    0x4ef6,
+    0x7ad9,
+  );
+  const Q_KEYWORD = fromCodePoints(0x5173, 0x952e, 0x8bcd);
+  const Q_BIRTHDAY_CAKE = fromCodePoints(0x751f, 0x65e5, 0x86cb, 0x7cd5);
+  const A = { name: 'xmas-secret-greeting', topic: A_TOPIC, spec: '' };
+  const B = { name: 'christmas-letter', topic: B_TOPIC, spec: '' };
+
+  function matches(query: string, room: { name: string; topic: string; spec: string }): boolean {
+    return isTermMatch(matchTerms(query, [room.name, room.topic, room.spec]));
+  }
+
+  it('turns CJK runs into characters or overlapping bigrams and keeps long ASCII runs', () => {
+    expect(termUnits('abc')).toEqual(['abc']);
+    expect(termUnits('a b')).toEqual([]);
+    expect(termUnits('ab12')).toEqual(['ab12']);
+    expect(termUnits(Q_XMAS)).toEqual([Q_XMAS]);
+    expect(termUnits(Q_XMAS_GREETING)).toHaveLength(6);
+    expect(termUnits(Q_XMAS_GREETING)).toContain(Q_XMAS);
+    expect(termUnits('!!!')).toEqual([]);
+    expect(termUnits('ABC')).toEqual(['abc']);
+    expect(termUnits(fromCodePoints(0xff21, 0xff22, 0xff23))).toEqual(['abc']);
+  });
+
+  it('matches every documented query example', () => {
+    expect(matches(Q_XMAS, A)).toBe(true);
+    expect(matches(Q_XMAS, B)).toBe(true);
+
+    expect(matches(Q_XMAS_GREETING, A)).toBe(true);
+    expect(matches(Q_XMAS_GREETING, B)).toBe(true);
+
+    expect(matches(Q_ANON_XMAS_GREETING, A)).toBe(true);
+    expect(matches(Q_ANON_XMAS_GREETING, B)).toBe(true);
+
+    expect(matches('christmas letter', A)).toBe(false);
+    expect(matches('christmas letter', B)).toBe(true);
+
+    expect(matches(Q_KEYWORD, A)).toBe(true);
+    expect(matches(Q_KEYWORD, B)).toBe(false);
+
+    expect(matches(Q_BIRTHDAY_CAKE, A)).toBe(false);
+    expect(matches(Q_BIRTHDAY_CAKE, B)).toBe(false);
+  });
+
+  it('falls back to the substring test when the query has no usable unit', () => {
+    expect(termUnits('!!!')).toEqual([]);
+    expect(isTermMatch(matchTerms('!!!', ['urgent!!!']))).toBe(true);
+    expect(isTermMatch(matchTerms('!!!', ['calm']))).toBe(false);
+  });
+
+  it('ranks by shared terms, then by the newest registry update', async () => {
+    const four = await openRoom('Four Terms', [], { topic: 'alpha beta gamma delta' });
+    const three = await openRoom('Three Terms', [], { topic: 'alpha beta gamma' });
+    const pairOld = await openRoom('Pair Old', [], { topic: 'alpha beta' });
+    const pairNew = await openRoom('Pair New', [], { topic: 'alpha beta' });
+    await registryUpdate(four, { updated_at: '2026-12-01T00:00:00.000Z' });
+    await registryUpdate(three, { updated_at: '2026-12-02T00:00:00.000Z' });
+    await registryUpdate(pairOld, { updated_at: '2026-12-03T00:00:00.000Z' });
+    await registryUpdate(pairNew, { updated_at: '2026-12-04T00:00:00.000Z' });
+
+    const result = await call(listRun, ['--q', 'alpha beta gamma delta', '--no-gc']);
+    expect(result.lines[0]).toBe('ROOMS 4');
+    expect(result.lines[1]).toBe('AMBIGUOUS');
+    const ids = result.lines
+      .filter((line) => line.startsWith('- '))
+      .map((line) => line.slice(2).split(' ')[0]);
+    expect(ids).toEqual([four, three, pairNew, pairOld]);
+  });
+});
+
 describe('list', () => {
   it('matches by workspace, including ancestors and descendants', async () => {
     const parent = await openRoom('Auth Refactor', ['--workspace', '/work/proj']);
@@ -435,9 +567,11 @@ describe('list', () => {
     expect(result.code).toBe(0);
     expect(result.lines[0]).toBe('ROOMS 2');
     expect(result.lines[1]).toBe('AMBIGUOUS');
-    expect(result.lines).toContain(`- ${parent} ACTIVE members=1 ws=/work/proj topic="auth topic"`);
     expect(result.lines).toContain(
-      `- ${child} ACTIVE members=1 ws=/work/proj/sub topic="auth topic"`,
+      `- ${parent} ACTIVE members=1 live=0 last=now ws=/work/proj topic="auth topic"`,
+    );
+    expect(result.lines).toContain(
+      `- ${child} ACTIVE members=1 live=0 last=now ws=/work/proj/sub topic="auth topic"`,
     );
     expect(result.lines.some((line) => line.includes(other))).toBe(false);
     expect(result.lines.some((line) => line.includes(loose))).toBe(false);
@@ -447,7 +581,9 @@ describe('list', () => {
     const id = await openRoom('Auth Refactor', ['--workspace', '/work/proj']);
     const result = await call(listRun, ['--workspace', '/work/proj/src/deeper', '--no-gc']);
     expect(result.lines[0]).toBe('ROOMS 1');
-    expect(result.lines[1]).toBe(`MATCH ${id} ACTIVE members=1 ws=/work/proj topic="auth topic"`);
+    expect(result.lines[1]).toBe(
+      `MATCH ${id} ACTIVE members=1 live=0 last=now ws=/work/proj topic="auth topic"`,
+    );
   });
 
   it('matches by keyword, case-insensitively, across name, topic and spec', async () => {
@@ -457,8 +593,12 @@ describe('list', () => {
 
     const result = await call(listRun, ['--q', 'auth', '--no-gc']);
     expect(result.lines[0]).toBe('ROOMS 2');
-    expect(result.lines).toContain(`- ${byTopic} ACTIVE members=1 ws=none topic="Auth tokens"`);
-    expect(result.lines).toContain(`- ${bySpec} ACTIVE members=1 ws=none topic="random"`);
+    expect(result.lines).toContain(
+      `- ${byTopic} ACTIVE members=1 live=0 last=now ws=none topic="Auth tokens"`,
+    );
+    expect(result.lines).toContain(
+      `- ${bySpec} ACTIVE members=1 live=0 last=now ws=none topic="random"`,
+    );
     expect(result.lines.some((line) => line.includes(noMatch))).toBe(false);
   });
 
@@ -478,7 +618,7 @@ describe('list', () => {
     ]);
     expect(result.lines).toEqual([
       'ROOMS 1',
-      `MATCH ${match} ACTIVE members=1 ws=/work/proj topic="auth topic"`,
+      `MATCH ${match} ACTIVE members=1 live=0 last=now ws=/work/proj topic="auth topic"`,
       `JOIN: moot join --room ${match} --agent claude`,
     ]);
   });

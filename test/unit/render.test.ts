@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   escapeUntrusted,
   estimateTokens,
+  formatLastActivity,
   newNonce,
   renderEvents,
   renderPeers,
@@ -534,6 +535,20 @@ describe('renderPeers', () => {
 
   it('prints the bare prefix when there is nobody to list', () => {
     expect(renderPeers([])).toBe('PEERS');
+  });
+});
+
+describe('formatLastActivity', () => {
+  it('prints now under a minute, then minutes, hours and days', () => {
+    expect(formatLastActivity(0)).toBe('now');
+    expect(formatLastActivity(59_000)).toBe('now');
+    expect(formatLastActivity(60_000)).toBe('1m');
+    expect(formatLastActivity(35 * 60_000)).toBe('35m');
+    expect(formatLastActivity(60 * 60_000)).toBe('1h');
+    expect(formatLastActivity(14 * 3_600_000)).toBe('14h');
+    expect(formatLastActivity(24 * 3_600_000)).toBe('1d');
+    expect(formatLastActivity(2 * 86_400_000)).toBe('2d');
+    expect(formatLastActivity(Number.NaN)).toBe('now');
   });
 });
 

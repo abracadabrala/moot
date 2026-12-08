@@ -282,6 +282,16 @@ export function formatAge(seconds: number): string {
   return `${Math.floor(age / SECONDS_PER_HOUR)}h`;
 }
 
+/** `now` under a minute, then `Nm`, `Nh`, `Nd`: room last activity. */
+export function formatLastActivity(ageMs: number): string {
+  if (!Number.isFinite(ageMs) || ageMs < SECONDS_PER_MINUTE * 1000) return 'now';
+  const minutes = Math.floor(ageMs / (SECONDS_PER_MINUTE * 1000));
+  if (minutes < SECONDS_PER_MINUTE) return `${minutes}m`;
+  const hours = Math.floor(minutes / SECONDS_PER_MINUTE);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
 function peerField(peer: PeerLiveness): string {
   const agent = oneLine(peer.agent);
   if (peer.state === 'active' || peer.state === 'gone' || peer.leaseAgeSec === null) {

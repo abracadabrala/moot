@@ -225,6 +225,15 @@ export class Git {
     return SHA.test(sha) ? sha : null;
   }
 
+  /** The committer time of the commit a ref names, or null for a missing ref. */
+  async committerTime(ref: string): Promise<Date | null> {
+    const { code, stdout } = await this.run(['log', '-1', '--format=%ct', ref]);
+    if (code !== 0) return null;
+    const seconds = Number.parseInt(stdout.trim(), 10);
+    if (!Number.isInteger(seconds) || seconds < 0) return null;
+    return new Date(seconds * 1000);
+  }
+
   async commitTree(opts: {
     tree: string;
     parents: string[];

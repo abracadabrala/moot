@@ -543,6 +543,50 @@ describe('watcher end to end', () => {
     expect(peers?.[1] ?? '').toMatch(/\bbob=(?:recent|idle)\(lease \d+[smh]\)(?:\s|$)/);
   });
 
+  it('shows live watchers and last activity on list and status', async () => {
+    const room = await setupRoom('liveness', []);
+    const since = await currentCursor(room);
+    const watcher = startWatcher(room, 'alice', since, 30);
+    await waitRegistered(room, watcher.pid);
+
+    const listed = await moot(['list', '--no-gc']);
+    expect(listed.stdout).toMatch(
+      new RegExp(
+        `^(?:MATCH |- )${room} ACTIVE members=1 live=1 last=(?:now|\\d+[mhd]) ws=none topic="liveness topic"$`,
+        'm',
+      ),
+    );
+    const active = await moot(['status', '--no-gc']);
+    expect(active.stdout).toMatch(
+      new RegExp(
+        `^ROOM ${room} ACTIVE members=1 live=1 last=(?:now|\\d+[mhd]) updated=\\S+ topic="liveness topic"$`,
+        'm',
+      ),
+    );
+
+    process.kill(watcher.pid, 'SIGTERM');
+    await watcher.done;
+    await waitFor(
+      async () => !(await readMeta(room)).watchers.some((entry) => entry.pid === watcher.pid),
+      { what: `watcher ${watcher.pid} unregistered from ${room}` },
+    );
+
+    const idleList = await moot(['list', '--no-gc']);
+    expect(idleList.stdout).toMatch(
+      new RegExp(
+        `^(?:MATCH |- )${room} ACTIVE members=1 live=0 last=(?:now|\\d+[mhd]) ws=none topic="liveness topic"$`,
+        'm',
+      ),
+    );
+    const idle = await moot(['status', '--no-gc']);
+    expect(idle.stdout).toMatch(
+      new RegExp(
+        `^ROOM ${room} ACTIVE members=1 live=0 last=(?:now|\\d+[mhd]) updated=\\S+ topic="liveness topic"$`,
+        'm',
+      ),
+    );
+  });
+
   it('reports MOOT_PEER_STALLED after an overdue ETA', async () => {
     const room = await setupRoom('stall', ['bob']);
     const posted = await moot([

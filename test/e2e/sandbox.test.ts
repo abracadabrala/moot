@@ -129,7 +129,10 @@ describe('a sandbox without ps', () => {
     const status = await moot(['status']);
     expect(status.code, status.stdout).toBe(0);
     expect(status.stdout).toMatch(
-      new RegExp(`^ROOM ${room} ACTIVE members=2 live=1 updated=\\S+ topic="sandbox topic"$`, 'm'),
+      new RegExp(
+        `^ROOM ${room} ACTIVE members=2 live=1 last=\\S+ updated=\\S+ topic="sandbox topic"$`,
+        'm',
+      ),
     );
 
     const inspected = await moot(['inspect', room]);

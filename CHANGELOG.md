@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `moot list` matches rooms by shared terms instead of a raw substring and ranks the matches by
+  the number of shared terms, then by the newest update; `moot list` and `moot status` print
+  `live=` (live watchers) and `last=` (time since the newest room activity) on every room line.
 - The README and `docs/install.md` lead with the standard MCP configuration and give the install
   command or config location per client: Claude Code, Claude Desktop, Cursor, VS Code, Cline,
   Windsurf, Codex, Gemini CLI and opencode, plus `npx skills add abracadabrala/moot -g` for agents
