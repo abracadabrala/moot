@@ -16,6 +16,7 @@ import { CONTROL_TYPES, postMessage } from '../core/messages';
 import { notifyParked } from '../core/notify';
 import { roomGitDir } from '../core/paths';
 import { registryRequire } from '../core/registry';
+import { recordSession } from '../core/room';
 import { resolveAgent, signal } from '../core/state';
 import { streamTip } from '../core/stream';
 import type { Io } from '../types';
@@ -181,6 +182,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
   const id = optString(parsed, 'id');
 
   await registryRequire(room);
+  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
 
   const control = isControlType(type);
   const to = optString(parsed, 'to');

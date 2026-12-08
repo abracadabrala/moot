@@ -4,13 +4,14 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { appendHistory, finalizePurge, gcZombies } from '../../src/core/gc';
 import { withRoomLock } from '../../src/core/lock';
-import { historyPath, roomsDir } from '../../src/core/paths';
+import { historyPath, roomsDir, sessionPath } from '../../src/core/paths';
 import { readRegistry, registryAdd } from '../../src/core/registry';
 import {
   addMember,
   createRoom,
   loadMeta,
   procIdentity,
+  recordSession,
   registerWatcher,
   roomExists,
   saveMeta,
@@ -61,6 +62,33 @@ async function setUpdated(meta: RoomMeta, updatedAt: string): Promise<void> {
   const current = await loadMeta(meta.id);
   current.updated_at = updatedAt;
   await saveMeta(current);
+}
+
+/** A pid the kernel has already reaped: a child that exits before returning. */
+async function deadPid(): Promise<number> {
+  const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+  const pid = child.pid;
+  if (pid === undefined) throw new Error('the child has no pid');
+  await new Promise<void>((resolve) => child.once('close', () => resolve()));
+  return pid;
+}
+
+async function withSessionGrace<T>(ms: string, fn: () => Promise<T>): Promise<T> {
+  const previous = process.env.MOOT_GC_SESSION_GRACE_MS;
+  process.env.MOOT_GC_SESSION_GRACE_MS = ms;
+  try {
+    return await fn();
+  } finally {
+    if (previous === undefined) delete process.env.MOOT_GC_SESSION_GRACE_MS;
+    else process.env.MOOT_GC_SESSION_GRACE_MS = previous;
+  }
+}
+
+async function addBob(meta: RoomMeta): Promise<RoomMeta> {
+  const current = await loadMeta(meta.id);
+  addMember(current, 'bob', 'worker', false);
+  await saveMeta(current);
+  return current;
 }
 
 describe('finalizePurge', () => {
@@ -267,6 +295,88 @@ describe('gcZombies', () => {
     const removed = await gcZombies();
     expect(removed).toEqual([]);
     expect(await roomExists(meta.id)).toBe(true);
+  });
+});
+
+describe('gcZombies sessions', () => {
+  it('keeps a stale room whose only member has a live session', async () => {
+    const meta = await makeRoom('Session Live');
+    await register(meta);
+    await setUpdated(meta, OLD);
+    await recordSession(meta.id, 'alice', process.pid);
+
+    const removed = await withSessionGrace('0', () => gcZombies({ ttlMs: 1 }));
+    expect(removed).toEqual([]);
+    expect(await roomExists(meta.id)).toBe(true);
+  });
+
+  it('collects a room once every session pid is dead and the grace has passed', async () => {
+    const meta = await makeRoom('Session Dead');
+    await register(meta);
+    await setUpdated(meta, OLD);
+    await recordSession(meta.id, 'alice', await deadPid());
+
+    // A one-day TTL proves the session rule, not the inactivity rule, collected it.
+    const removed = await withSessionGrace('0', () => gcZombies({ ttlMs: 86_400_000 }));
+    expect(removed).toEqual([meta.id]);
+    expect(await roomExists(meta.id)).toBe(false);
+    expect((await readRegistry()).rooms).toEqual([]);
+  });
+
+  it('leaves a room with a member without a session file on the inactivity rule', async () => {
+    const meta = await makeRoom('Session Missing');
+    await register(await addBob(meta));
+    await setUpdated(meta, OLD);
+    await recordSession(meta.id, 'alice', await deadPid());
+
+    const removed = await withSessionGrace('0', () => gcZombies({ ttlMs: 86_400_000 }));
+    expect(removed).toEqual([]);
+    expect(await roomExists(meta.id)).toBe(true);
+  });
+
+  it('keeps a room while any recorded session pid is alive', async () => {
+    const meta = await makeRoom('Session Mixed');
+    await register(await addBob(meta));
+    await setUpdated(meta, OLD);
+    await recordSession(meta.id, 'alice', await deadPid());
+    await recordSession(meta.id, 'bob', process.pid);
+
+    const removed = await withSessionGrace('0', () => gcZombies({ ttlMs: 1 }));
+    expect(removed).toEqual([]);
+    expect(await roomExists(meta.id)).toBe(true);
+  });
+});
+
+describe('recordSession', () => {
+  it('appends a pid once and keeps the 16 most recent', async () => {
+    const meta = await makeRoom('Session File');
+    const file = sessionPath(meta.id, 'alice');
+
+    await recordSession(meta.id, 'alice', 100);
+    await recordSession(meta.id, 'alice', 100);
+    expect((await readFile(file, 'utf8')).trim().split('\n')).toEqual(['100']);
+
+    for (let pid = 101; pid <= 116; pid += 1) {
+      await recordSession(meta.id, 'alice', pid);
+    }
+    const kept = (await readFile(file, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => Number(line));
+    expect(kept).toEqual(Array.from({ length: 16 }, (_, index) => 101 + index));
+  });
+
+  it('is best effort when the room directory is gone', async () => {
+    await expect(recordSession('20260101-ghost', 'alice', process.pid)).resolves.toBeUndefined();
+  });
+
+  it('validates both ids before building a path', async () => {
+    await expect(recordSession('../escape', 'alice', 123)).rejects.toMatchObject({
+      code: 'BAD_ROOM_ID',
+    });
+    await expect(recordSession('20260101-alice', '../escape', 123)).rejects.toMatchObject({
+      code: 'BAD_AGENT_ID',
+    });
   });
 });
 

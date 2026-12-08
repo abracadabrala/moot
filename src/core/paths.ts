@@ -44,6 +44,10 @@ export function leasePath(id: string, agent: string): string {
   return path.join(roomDir(id), 'leases', `${agent}.alive`);
 }
 
+export function sessionPath(id: string, agent: string): string {
+  return path.join(roomDir(id), 'leases', `${agent}.session`);
+}
+
 export function seenPath(id: string, agent: string): string {
   return path.join(roomDir(id), 'seen', agent);
 }

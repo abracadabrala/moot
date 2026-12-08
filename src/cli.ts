@@ -69,13 +69,15 @@ const COMMAND_HELP: Record<string, string[]> = {
     'Zombie rooms are collected first unless --no-gc is given.',
   ],
   open: [
-    'USAGE moot open --name NAME --topic TOPIC (--spec TEXT | --spec - | --spec-file PATH | --spec-file -) [--agent ID] [--role ROLE] [--workspace PATH] [--observer] [--archive] [--force]',
+    'USAGE moot open --name NAME --topic TOPIC (--spec TEXT | --spec - | --spec-file PATH | --spec-file -) [--agent ID] [--role ROLE] [--workspace PATH] [--observer] [--archive] [--force] [--no-gc]',
     'Creates a room, registers it and prints the spec plus the rules card.',
+    'Zombie rooms are collected first unless --no-gc is given.',
     '--spec - and --spec-file - read the spec from stdin; --force reuses a name that is still open.',
   ],
   join: [
-    'USAGE moot join --room ID [--agent ID] [--role ROLE] [--observer] [--force] [--n 8]',
+    'USAGE moot join --room ID [--agent ID] [--role ROLE] [--observer] [--force] [--n 8] [--no-gc]',
     'Joins a room and prints the last --n unread messages in full.',
+    'Zombie rooms are collected first unless --no-gc is given.',
     'A room that is already verifying or closing admits new members as observers.',
   ],
   post: [
@@ -84,18 +86,18 @@ const COMMAND_HELP: Record<string, string[]> = {
     'A control type delegates to signal with the body as the summary.',
     '--ws-dirty is forwarded to signal for PROPOSE_DONE and ignored for message types.',
   ],
-  show: ['USAGE moot show --room ID --id msg_ID|iss_ID'],
+  show: ['USAGE moot show --room ID [--agent ID] --id msg_ID|iss_ID'],
   review: [
     'USAGE moot review --room ID [--agent ID] --sha SHA --verdict PASS|COMMENT (--body TEXT | --body - | --body-file PATH | --body-file -) [--reply true|false]',
     'Appends a review note to the commit and wakes its author when a reply is due.',
   ],
   file: [
-    'USAGE moot file list --room ID [--ref R]',
-    'USAGE moot file read --room ID --path P [--start N] [--end M] [--ref R]',
+    'USAGE moot file list --room ID [--agent ID] [--ref R]',
+    'USAGE moot file read --room ID [--agent ID] --path P [--start N] [--end M] [--ref R]',
     'USAGE moot file write --room ID [--agent ID] --path P (--body TEXT | --body - | --from PATH | --body-file PATH | --body-file -) [--pr SLUG] [--message TEXT]',
     'USAGE moot file diff --room ID [--agent ID] --pr SLUG',
     'USAGE moot file merge --room ID [--agent ID] --pr SLUG [--message TEXT]',
-    'USAGE moot file export --room ID --path P --out PATH [--ref R] [--force]',
+    'USAGE moot file export --room ID [--agent ID] --path P --out PATH [--ref R] [--force]',
     'Writes to main are allowed only while the room is ACTIVE; --pr writes are not.',
   ],
   signal: [
@@ -115,7 +117,11 @@ const COMMAND_HELP: Record<string, string[]> = {
     'Records the agent and prints the RESUME command; the next writer notifies it.',
     'Only --watchdog spawns a detached stall notifier.',
   ],
-  status: ['USAGE moot status', 'One line per room, or NO_ROOMS.'],
+  status: [
+    'USAGE moot status [--no-gc]',
+    'One line per room, or NO_ROOMS.',
+    'Zombie rooms are collected first unless --no-gc is given.',
+  ],
   inspect: [
     'USAGE moot inspect ID|--room ID',
     'Id, status, workspace, spec, members, pending signals, recent events, files.',

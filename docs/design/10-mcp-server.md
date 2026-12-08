@@ -21,7 +21,9 @@ Descriptions (exact):
 - `pr`: `PR branch slug, without the agent prefix.`
 - `ref`: `main or pr/<agent>-<slug>.`
 
-Each server process picks one default agent id at startup: `<resolveAgent()>-<4 lowercase hex digits>`, the digits from `randomBytes(2).toString('hex')`. A tool call that omits `agent` passes this id as `--agent` to the matching command for every op that accepts an agent — `moot_room` `list`, `open`, `join`, `signal`; `moot_msg` `post`, `review`, `wait`, `park`; `moot_file` `write`, `diff`, `merge`. On `list` it only changes the `JOIN:` hint. An explicit `agent` in the call always wins. The id is fixed for the life of the process, so two MCP sessions of the same tool join as two members instead of colliding on `claude` or `codex`.
+Each server process picks one default agent id at startup: `<resolveAgent()>-<4 lowercase hex digits>`, the digits from `randomBytes(2).toString('hex')`. A tool call that omits `agent` passes this id as `--agent` to the matching command for every op that accepts an agent — `moot_room` `list`, `open`, `join`, `inspect`, `signal`; `moot_msg` `post`, `show`, `review`, `wait`, `park`; all six `moot_file` operations. On `list` it only changes the `JOIN:` hint. An explicit `agent` in the call always wins. The id is fixed for the life of the process, so two MCP sessions of the same tool join as two members instead of colliding on `claude` or `codex`.
+
+Every `Io` the server creates carries `sessionPid: process.pid`. A command that resolves one room and an agent appends that pid to the agent's session file, so the room has a live session while the server process runs. When the process exits, GC can collect a room whose non-kicked members all have ended sessions (DESIGN 6).
 
 The handlers map each call to the matching command's `run(argv, io)` with a collecting `Io`; there is no second implementation of the protocol. MCP specifics: `wait` clamps `timeout` to 1..50 s and enforces the idle streak — after two consecutive `TIMEOUT` results the next `wait` returns `IDLE_PARK_REQUIRED` without watching, and any non-`wait` operation resets the streak; inline `content`/`body` is limited to 64 KiB.
 

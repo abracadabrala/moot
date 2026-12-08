@@ -89,10 +89,17 @@ export interface StreamEvent {
   ws_dirty: boolean;  // the event recorded Moot-Workspace-Dirty: true
 }
 
-export interface Io { out(line: string): void; signal?: AbortSignal; mcp?: { engine: string }; }
+export interface Io {
+  out(line: string): void;
+  signal?: AbortSignal;
+  mcp?: { engine: string };
+  sessionPid?: number;        // the MCP server's pid; the CLI leaves it unset
+}
 export type CommandRun = (argv: string[], io: Io) => Promise<number>;
 ```
-`signal` aborts when stdout's reader goes away; only `watch` acts on it.
+`signal` aborts when stdout's reader goes away; only `watch` acts on it. `sessionPid` is the MCP
+server process: a command that resolves one room and an agent records it as that agent's session,
+and GC collects a room whose members' sessions have all ended.
 
 export interface PeerLiveness { agent: string; state: 'active' | 'recent' | 'idle' | 'gone'; leaseAgeSec: number | null; watcher: boolean; }
 ```

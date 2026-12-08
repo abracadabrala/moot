@@ -223,6 +223,7 @@ function collector(engine: string): Collector {
   return {
     lines,
     mcp: { engine },
+    sessionPid: process.pid,
     out(line: string): void {
       lines.push(line);
     },
@@ -413,7 +414,7 @@ async function runRoom(fields: Fields, io: Io, defaultAgent: string): Promise<nu
     case 'inspect': {
       const argv: string[] = [];
       pushString(argv, 'room', req('room'));
-      pushString(argv, 'agent', optionalString(fields, 'agent'));
+      pushString(argv, 'agent', effectiveAgent(fields, defaultAgent));
       return inspectCmd.run(argv, io);
     }
     case 'signal': {
@@ -463,6 +464,7 @@ async function runMsg(fields: Fields, io: Collector, defaultAgent: string): Prom
     case 'show': {
       const argv: string[] = [];
       pushString(argv, 'room', req('room'));
+      pushString(argv, 'agent', effectiveAgent(fields, defaultAgent));
       pushString(argv, 'id', req('id'));
       return showCmd.run(argv, io);
     }
@@ -527,12 +529,14 @@ async function runFile(fields: Fields, io: Io, defaultAgent: string): Promise<nu
     case 'list': {
       const argv = ['list'];
       pushString(argv, 'room', req('room'));
+      pushString(argv, 'agent', effectiveAgent(fields, defaultAgent));
       pushString(argv, 'ref', optionalString(fields, 'ref'));
       return fileCmd.run(argv, io);
     }
     case 'read': {
       const argv = ['read'];
       pushString(argv, 'room', req('room'));
+      pushString(argv, 'agent', effectiveAgent(fields, defaultAgent));
       pushString(argv, 'path', req('path'));
       pushString(argv, 'start', optionalInteger(fields, 'start'));
       pushString(argv, 'end', optionalInteger(fields, 'end'));
@@ -576,6 +580,7 @@ async function runFile(fields: Fields, io: Io, defaultAgent: string): Promise<nu
     case 'export': {
       const argv = ['export'];
       pushString(argv, 'room', req('room'));
+      pushString(argv, 'agent', effectiveAgent(fields, defaultAgent));
       pushString(argv, 'path', req('path'));
       pushString(argv, 'out', req('out'));
       pushString(argv, 'ref', optionalString(fields, 'ref'));

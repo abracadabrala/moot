@@ -7812,6 +7812,9 @@ function roomLockPath(id) {
 function leasePath(id, agent) {
   return path2.join(roomDir(id), "leases", `${agent}.alive`);
 }
+function sessionPath(id, agent) {
+  return path2.join(roomDir(id), "leases", `${agent}.session`);
+}
 function seenPath(id, agent) {
   return path2.join(roomDir(id), "seen", agent);
 }
@@ -8281,6 +8284,7 @@ function withRegistryLock(fn, opts) {
 var ROOM_ID_RE2 = /^\d{8}-[a-z0-9][a-z0-9-]{0,63}$/;
 var AGENT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 var DEFAULT_MAX_HOPS2 = 8;
+var SESSION_PID_LIMIT = 16;
 function isErrno2(err, code) {
   return typeof err === "object" && err !== null && err.code === code;
 }
@@ -8426,6 +8430,40 @@ async function leaseAgeSec(id, agent) {
     return Math.max(0, Math.floor((Date.now() - info.mtimeMs) / 1e3));
   } catch {
     return null;
+  }
+}
+function sessionPids(raw) {
+  const pids = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const text = line.trim();
+    if (!/^\d+$/.test(text)) continue;
+    const pid = Number(text);
+    if (Number.isSafeInteger(pid) && pid > 0) pids.push(pid);
+  }
+  return pids;
+}
+async function recordSession(id, agent, pid) {
+  assertRoomId(id);
+  assertAgentId(agent);
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  try {
+    const file = sessionPath(id, agent);
+    const pids = sessionPids(await readFile2(file, "utf8").catch(() => ""));
+    if (pids.includes(pid)) return;
+    pids.push(pid);
+    const tmp = path4.join(
+      path4.dirname(file),
+      `.${path4.basename(file)}.${process.pid}.${randomBytes5(4).toString("hex")}.tmp`
+    );
+    try {
+      await writeFile2(tmp, `${pids.slice(-SESSION_PID_LIMIT).join("\n")}
+`, "utf8");
+      await rename2(tmp, file);
+    } catch (err) {
+      await rm2(tmp, { force: true });
+      throw err;
+    }
+  } catch {
   }
 }
 function addMember(meta2, agent, role, observer) {
@@ -10458,12 +10496,13 @@ async function run(argv, _io) {
 }
 
 // src/core/gc.ts
-import { appendFile, lstat, mkdir as mkdir5, rm as rm4, stat as stat5 } from "node:fs/promises";
+import { appendFile, lstat, mkdir as mkdir5, readFile as readFile4, rm as rm4, stat as stat5 } from "node:fs/promises";
 import path8 from "node:path";
 var ORPHAN_GRACE_MS = 6e4;
 var PURGE_POLL_MS = 200;
 var PURGE_GRACE_DEFAULT_MS = 8e3;
 var GC_TTL_DEFAULT_MS = 1728e5;
+var GC_SESSION_GRACE_DEFAULT_MS = 6e4;
 var HISTORY_SUMMARY_CHARS = 200;
 function envMs2(name, fallback) {
   const raw = process.env[name];
@@ -10491,6 +10530,42 @@ async function dirAgeMs(id) {
 }
 function liveWatchers(meta2) {
   return meta2.watchers.filter((watcher) => isPidAlive(watcher.pid));
+}
+async function scanSessions(room, meta2) {
+  const pids = /* @__PURE__ */ new Set();
+  let newestMtimeMs = null;
+  let members2 = 0;
+  let withSession = 0;
+  for (const [agent, member] of Object.entries(meta2.members)) {
+    if (member.kicked) continue;
+    members2 += 1;
+    let file;
+    try {
+      assertAgentId(agent);
+      file = sessionPath(room, agent);
+    } catch {
+      continue;
+    }
+    let raw;
+    try {
+      raw = await readFile4(file, "utf8");
+    } catch {
+      continue;
+    }
+    withSession += 1;
+    for (const line of raw.split(/\r?\n/)) {
+      const text = line.trim();
+      if (!/^\d+$/.test(text)) continue;
+      const pid = Number(text);
+      if (Number.isSafeInteger(pid) && pid > 1) pids.add(pid);
+    }
+    try {
+      const mtimeMs = (await stat5(file)).mtimeMs;
+      if (newestMtimeMs === null || mtimeMs > newestMtimeMs) newestMtimeMs = mtimeMs;
+    } catch {
+    }
+  }
+  return { pids, newestMtimeMs, members: members2, withSession };
 }
 async function removeRoomDir(id) {
   const dir = safeRoomDir(id);
@@ -10692,6 +10767,18 @@ async function gcZombies(opts = {}) {
       if (age !== null && age > ORPHAN_GRACE_MS) {
         await removeBrokenDir(id);
         removed.add(id);
+      }
+      continue;
+    }
+    const sessions = await scanSessions(id, meta2);
+    const withoutSession = sessions.members - sessions.withSession;
+    if (sessions.pids.size > 0 && withoutSession === 0) {
+      if ([...sessions.pids].some((pid) => isPidAlive(pid))) continue;
+      const graceMs = envMs2("MOOT_GC_SESSION_GRACE_MS", GC_SESSION_GRACE_DEFAULT_MS);
+      const newest = sessions.newestMtimeMs ?? 0;
+      if (Date.now() - newest >= graceMs) {
+        await purgeStaleRoom(id);
+        if (!await roomExists(id)) removed.add(id);
       }
       continue;
     }
@@ -10915,7 +11002,7 @@ async function listFiles(room, ref) {
   }));
   return { ref: resolved.display, tip, files };
 }
-async function readFile4(room, filePath, opts = {}) {
+async function readFile5(room, filePath, opts = {}) {
   assertRoomId(room);
   assertFilePath(filePath);
   const resolved = resolveRef(opts.ref);
@@ -11177,12 +11264,12 @@ async function exportFile(room, filePath, out, opts = {}) {
 // src/commands/file.ts
 var NONCE = newNonce();
 var SUBCOMMAND_OPTS = {
-  list: ["room", "ref"],
-  read: ["room", "path", "start", "end", "ref"],
+  list: ["room", "agent", "ref"],
+  read: ["room", "agent", "path", "start", "end", "ref"],
   write: ["room", "agent", "path", "body", "from", "body-file", "pr", "message"],
   diff: ["room", "agent", "pr"],
   merge: ["room", "agent", "pr", "message"],
-  export: ["room", "path", "out", "ref", "force"]
+  export: ["room", "agent", "path", "out", "ref", "force"]
 };
 function usage2(message) {
   throw new MootError("USAGE", message);
@@ -11247,19 +11334,23 @@ function printFiles(io2, result) {
 }
 async function runList(parsed, io2) {
   const room = required(parsed, "room");
+  const agent = resolveAgent(optString(parsed, "agent"));
   const ref = optString(parsed, "ref");
   await registryRequire(room);
+  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   printFiles(io2, await listFiles(room, ref));
   return 0;
 }
 async function runRead(parsed, io2) {
   const room = required(parsed, "room");
+  const agent = resolveAgent(optString(parsed, "agent"));
   const filePath = required(parsed, "path");
   const ref = optString(parsed, "ref");
   const start = optInt(parsed, "start");
   const end = optInt(parsed, "end");
   await registryRequire(room);
-  const result = await readFile4(room, filePath, { ref, start, end });
+  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
+  const result = await readFile5(room, filePath, { ref, start, end });
   io2.out(
     `FILE ${escapeUntrusted(result.path)} ref=${escapeUntrusted(result.ref)} lines=${result.totalLines} range=${result.start}-${result.end} truncated=${result.truncated}`
   );
@@ -11276,6 +11367,7 @@ async function runWrite(parsed, io2) {
   const message = optString(parsed, "message");
   const content = await contentSource(parsed);
   await registryRequire(room);
+  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   const result = await writeFile5(room, agent, filePath, content, { pr, message });
   const prefix = result.unchanged ? "UNCHANGED" : "WROTE";
   const hint = pr === void 0 ? "" : ` (run \`moot file merge --pr ${pr}\` to land it)`;
@@ -11289,6 +11381,7 @@ async function runDiff(parsed, io2) {
   const agent = resolveAgent(optString(parsed, "agent"));
   const pr = required(parsed, "pr");
   await registryRequire(room);
+  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   const { stat: stat7, patch } = await diffPr(room, agent, pr);
   const display = `pr/${agent}-${pr}`;
   io2.out(`DIFF ${escapeUntrusted(display)}`);
@@ -11304,6 +11397,7 @@ async function runMerge(parsed, io2) {
   const pr = required(parsed, "pr");
   const message = optString(parsed, "message");
   await registryRequire(room);
+  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   const result = await mergePr(room, agent, pr, message);
   io2.out(
     `MERGED pr/${escapeUntrusted(agent)}-${escapeUntrusted(pr)} -> main commit=${short(result.commit)} cursor=${short(result.cursor)}`
@@ -11312,11 +11406,13 @@ async function runMerge(parsed, io2) {
 }
 async function runExport(parsed, io2) {
   const room = required(parsed, "room");
+  const agent = resolveAgent(optString(parsed, "agent"));
   const filePath = required(parsed, "path");
   const out = required(parsed, "out");
   const ref = optString(parsed, "ref");
   const force = optBool(parsed, "force");
   await registryRequire(room);
+  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   const result = await exportFile(room, filePath, out, { ref, force });
   io2.out(
     `EXPORTED ${escapeUntrusted(filePath)} -> ${escapeUntrusted(result.out)} bytes=${result.bytes}`
@@ -11406,7 +11502,9 @@ async function run5(argv, io2) {
   }
   const id = positional ?? room;
   if (id === void 0) throw new MootError("USAGE", "usage: moot inspect ID|--room ID");
+  const agent = resolveAgent(optString(parsed, "agent"));
   await registryRequire(id);
+  if (io2.sessionPid !== void 0) await recordSession(id, agent, io2.sessionPid);
   const meta2 = await loadMeta(id);
   const git = new Git(roomGitDir(id));
   const state = await deriveState(git, meta2);
@@ -11417,7 +11515,7 @@ async function run5(argv, io2) {
   io2.out("MEMBERS");
   const agents = Object.keys(meta2.members).sort();
   if (agents.length === 0) io2.out("none");
-  for (const agent of agents) io2.out(await memberField(meta2, agent));
+  for (const agent2 of agents) io2.out(await memberField(meta2, agent2));
   if (state.verify !== null) {
     const required3 = requiredVerifiers(meta2, state);
     const roomSha = state.verify.room_sha === "none" ? null : state.verify.room_sha;
@@ -11429,9 +11527,9 @@ async function run5(argv, io2) {
     );
   }
   const needVerify = requiredVerifiers(meta2, state).filter(
-    (agent) => !(state.verify?.passes.includes(agent) ?? false)
+    (agent2) => !(state.verify?.passes.includes(agent2) ?? false)
   );
-  const needAck = requiredAcks(meta2).filter((agent) => !state.acks.includes(agent));
+  const needAck = requiredAcks(meta2).filter((agent2) => !state.acks.includes(agent2));
   io2.out(`NEED_VERIFY ${needVerify.length === 0 ? "none" : needVerify.join(" ")}`);
   io2.out(`NEED_ACK ${needAck.length === 0 ? "none" : needAck.join(" ")}`);
   const events = await readEvents(git, "ALL");
@@ -11455,7 +11553,7 @@ async function run5(argv, io2) {
 
 // src/core/messages.ts
 import { randomBytes as randomBytes8 } from "node:crypto";
-import { mkdir as mkdir7, readFile as readFile5, rename as rename4, rm as rm6, writeFile as writeFile6 } from "node:fs/promises";
+import { mkdir as mkdir7, readFile as readFile6, rename as rename4, rm as rm6, writeFile as writeFile6 } from "node:fs/promises";
 import path9 from "node:path";
 var MSG_TYPES = ["info", "question", "answer", "request", "blocked", "ack"];
 var CONTROL_TYPES = ["PROPOSE_DONE", "VERIFY_PASS", "VERIFY_REJECT", "ACK_STOP"];
@@ -11758,7 +11856,7 @@ async function readSeen(room, agent) {
   assertAgentId(agent);
   let raw;
   try {
-    raw = await readFile5(seenPath(room, agent), "utf8");
+    raw = await readFile6(seenPath(room, agent), "utf8");
   } catch (err) {
     if (err.code === "ENOENT") return /* @__PURE__ */ new Set();
     throw err;
@@ -11886,11 +11984,15 @@ function commitBody(raw) {
   return separator < 0 ? "" : parseCommit(raw.slice(separator + 2)).body;
 }
 async function run6(argv, io2) {
-  const parsed = parseArgs(argv, ["observer", "force"]);
-  assertKnownOpts(parsed, ["room", "agent", "role", "observer", "force", "n"]);
+  const parsed = parseArgs(argv, ["observer", "force", "gc"]);
+  assertKnownOpts(parsed, ["room", "agent", "role", "observer", "force", "n", "gc"]);
   rejectUnexpectedPositional(parsed);
   const room = optString(parsed, "room");
   if (room === void 0 || room === "") usage3("missing --room");
+  const removed = optBool(parsed, "gc", true) ? await gcZombies() : [];
+  if (removed.length > 0) {
+    io2.out(`GC removed=${removed.length} ids=${removed.join(",")}`);
+  }
   await registryRequire(room);
   const agent = resolveAgent(optString(parsed, "agent"));
   const roleOpt = optString(parsed, "role");
@@ -11899,6 +12001,7 @@ async function run6(argv, io2) {
   const force = optBool(parsed, "force");
   const n = optInt(parsed, "n") ?? DEFAULT_N;
   if (n < 1) usage3("option --n expects a positive integer");
+  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   const git = new Git(roomGitDir(room));
   const outcome = await withRoomLock(room, async () => {
     const meta2 = await loadMeta(room);
@@ -12028,6 +12131,7 @@ async function run7(argv, io2) {
     throw new MootError("NEEDS_CONFIRM", "run interactively or pass --yes");
   }
   const by = resolveAgent();
+  if (io2.sessionPid !== void 0) await recordSession(room, by, io2.sessionPid);
   const result = await kick(room, target, by, reason);
   await registryUpdate(room, { status: result.status }).catch(() => void 0);
   await notifyParked(room, result.events);
@@ -12105,7 +12209,7 @@ async function run8(argv, io2) {
 // src/mcp/server.ts
 import { randomBytes as randomBytes9 } from "node:crypto";
 import { readFileSync as readFileSync2 } from "node:fs";
-import { mkdir as mkdir8, mkdtemp, readFile as readFile8, rm as rm7, writeFile as writeFile7 } from "node:fs/promises";
+import { mkdir as mkdir8, mkdtemp, readFile as readFile9, rm as rm7, writeFile as writeFile7 } from "node:fs/promises";
 import os2 from "node:os";
 import path12 from "node:path";
 
@@ -21943,7 +22047,7 @@ function memberLabel(agent, member) {
   return `${agent}(${flags.join(",")})`;
 }
 async function run9(argv, io2) {
-  const parsed = parseArgs(argv, ["observer", "archive", "force"]);
+  const parsed = parseArgs(argv, ["observer", "archive", "force", "gc"]);
   assertKnownOpts(parsed, [
     "name",
     "topic",
@@ -21954,7 +22058,8 @@ async function run9(argv, io2) {
     "workspace",
     "observer",
     "archive",
-    "force"
+    "force",
+    "gc"
   ]);
   rejectUnexpectedPositional(parsed, {
     hint: "quote text that contains spaces, or pipe it with --spec-file -"
@@ -21974,6 +22079,10 @@ async function run9(argv, io2) {
   const archive = optBool(parsed, "archive");
   const force = optBool(parsed, "force");
   const baseSlug = slugify(name);
+  const removed = optBool(parsed, "gc", true) ? await gcZombies() : [];
+  if (removed.length > 0) {
+    io2.out(`GC removed=${removed.length} ids=${removed.join(",")}`);
+  }
   const created = await withRegistryLock(async () => {
     const registry2 = await readRegistry();
     if (!force) {
@@ -22029,6 +22138,7 @@ async function run9(argv, io2) {
     return meta2;
   });
   const cursor = short(await streamTip(new Git(roomGitDir(created.id))));
+  if (io2.sessionPid !== void 0) await recordSession(created.id, agent, io2.sessionPid);
   io2.out(`ROOM ${created.id} ${created.status}`);
   io2.out(`CURSOR ${cursor}`);
   io2.out(`MEMBERS ${memberLabel(agent, created.members[agent])}`);
@@ -22053,6 +22163,7 @@ async function run10(argv, io2) {
   const agent = resolveAgent(optString(parsed, "agent"));
   const since = optString(parsed, "since") ?? null;
   await registryRequire(room);
+  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   const result = await park({
     room,
     agent,
@@ -22068,7 +22179,7 @@ async function run10(argv, io2) {
 
 // src/commands/post.ts
 import { execFile as execFile5 } from "node:child_process";
-import { readFile as readFile6 } from "node:fs/promises";
+import { readFile as readFile7 } from "node:fs/promises";
 import path11 from "node:path";
 
 // src/commands/signal.ts
@@ -22133,6 +22244,7 @@ async function run11(argv, io2) {
     throw new MootError("USAGE", "--solo is only valid with PROPOSE_DONE (MCP: solo)");
   }
   await registryRequire(room);
+  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   const result = await signal({
     room,
     agent,
@@ -22189,7 +22301,7 @@ async function readStdin2() {
 }
 async function readBodyFile(file) {
   try {
-    return await readFile6(file, "utf8");
+    return await readFile7(file, "utf8");
   } catch {
     throw new MootError("FILE_NOT_FOUND", `cannot read ${file}`);
   }
@@ -22285,6 +22397,7 @@ async function run12(argv, io2) {
   const reply = replyOpt(parsed);
   const id = optString(parsed, "id");
   await registryRequire(room);
+  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   const control = isControlType(type);
   const to = optString(parsed, "to");
   if (!control && (to === void 0 || to === "")) {
@@ -22339,7 +22452,7 @@ async function run12(argv, io2) {
 }
 
 // src/commands/review.ts
-import { readFile as readFile7 } from "node:fs/promises";
+import { readFile as readFile8 } from "node:fs/promises";
 async function readStdin3() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
@@ -22347,7 +22460,7 @@ async function readStdin3() {
 }
 async function readBodyFile2(file) {
   try {
-    return await readFile7(file, "utf8");
+    return await readFile8(file, "utf8");
   } catch {
     throw new MootError("FILE_NOT_FOUND", `cannot read ${file}`);
   }
@@ -22394,6 +22507,7 @@ async function run13(argv, io2) {
   }
   const reply = replyOpt2(parsed);
   await registryRequire(room);
+  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   const body = await readBody2(parsed);
   const result = await reviewCommit({ room, agent, sha, verdict, body, reply });
   await notifyParked(room, [result.event]);
@@ -22414,11 +22528,13 @@ function requireOpt3(parsed, key) {
 var FULL = { maxBodyChars: Number.POSITIVE_INFINITY, maxTotalChars: Number.POSITIVE_INFINITY };
 async function run14(argv, io2) {
   const parsed = parseArgs(argv);
-  assertKnownOpts(parsed, ["room", "id"]);
+  assertKnownOpts(parsed, ["room", "id", "agent"]);
   rejectUnexpectedPositional(parsed);
   const room = requireOpt3(parsed, "room");
+  const agent = resolveAgent(optString(parsed, "agent"));
   const id = requireOpt3(parsed, "id");
   await registryRequire(room);
+  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   const meta2 = await loadMeta(room);
   const entries = await showMessage(room, id);
   const bodies = new Map(entries.map((entry) => [entry.ev.id, entry.body]));
@@ -22452,6 +22568,7 @@ async function run15(argv, io2) {
     }
     throw err;
   }
+  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   let result;
   try {
     result = await watch({ room, agent, since, timeoutSec, force, signal: io2.signal });
@@ -22664,6 +22781,7 @@ function collector(engine) {
   return {
     lines,
     mcp: { engine },
+    sessionPid: process.pid,
     out(line) {
       lines.push(line);
     }
@@ -22741,7 +22859,7 @@ var WAIT_STREAK_LIMIT = 2;
 async function readWaitStreak(room, agent) {
   assertRoomId(room);
   try {
-    const raw = await readFile8(waitStreakPath(room, agent), "utf8");
+    const raw = await readFile9(waitStreakPath(room, agent), "utf8");
     const count = Number.parseInt(raw.trim(), 10);
     return Number.isFinite(count) && count > 0 ? count : 0;
   } catch {
@@ -22822,7 +22940,7 @@ async function runRoom(fields, io2, defaultAgent) {
     case "inspect": {
       const argv = [];
       pushString(argv, "room", req("room"));
-      pushString(argv, "agent", optionalString(fields, "agent"));
+      pushString(argv, "agent", effectiveAgent(fields, defaultAgent));
       return run5(argv, io2);
     }
     case "signal": {
@@ -22871,6 +22989,7 @@ async function runMsg(fields, io2, defaultAgent) {
     case "show": {
       const argv = [];
       pushString(argv, "room", req("room"));
+      pushString(argv, "agent", effectiveAgent(fields, defaultAgent));
       pushString(argv, "id", req("id"));
       return run14(argv, io2);
     }
@@ -22932,12 +23051,14 @@ async function runFile2(fields, io2, defaultAgent) {
     case "list": {
       const argv = ["list"];
       pushString(argv, "room", req("room"));
+      pushString(argv, "agent", effectiveAgent(fields, defaultAgent));
       pushString(argv, "ref", optionalString(fields, "ref"));
       return run3(argv, io2);
     }
     case "read": {
       const argv = ["read"];
       pushString(argv, "room", req("room"));
+      pushString(argv, "agent", effectiveAgent(fields, defaultAgent));
       pushString(argv, "path", req("path"));
       pushString(argv, "start", optionalInteger(fields, "start"));
       pushString(argv, "end", optionalInteger(fields, "end"));
@@ -22981,6 +23102,7 @@ async function runFile2(fields, io2, defaultAgent) {
     case "export": {
       const argv = ["export"];
       pushString(argv, "room", req("room"));
+      pushString(argv, "agent", effectiveAgent(fields, defaultAgent));
       pushString(argv, "path", req("path"));
       pushString(argv, "out", req("out"));
       pushString(argv, "ref", optionalString(fields, "ref"));
@@ -23100,9 +23222,10 @@ async function liveCount(meta2) {
   return live.size;
 }
 async function run17(argv, io2) {
-  const parsed = parseArgs(argv);
-  assertKnownOpts(parsed, []);
+  const parsed = parseArgs(argv, ["gc"]);
+  assertKnownOpts(parsed, ["gc"]);
   rejectUnexpectedPositional(parsed);
+  const removed = optBool(parsed, "gc", true) ? await gcZombies() : [];
   const registry2 = await readRegistry();
   const rooms = [...registry2.rooms].sort((a, b) => a.id.localeCompare(b.id));
   let printed = 0;
@@ -23121,6 +23244,9 @@ async function run17(argv, io2) {
     }
   }
   if (printed === 0) io2.out("NO_ROOMS");
+  if (removed.length > 0) {
+    io2.out(`GC removed=${removed.length} ids=${removed.join(",")}`);
+  }
   return 0;
 }
 
@@ -23180,13 +23306,15 @@ var COMMAND_HELP = {
     "Zombie rooms are collected first unless --no-gc is given."
   ],
   open: [
-    "USAGE moot open --name NAME --topic TOPIC (--spec TEXT | --spec - | --spec-file PATH | --spec-file -) [--agent ID] [--role ROLE] [--workspace PATH] [--observer] [--archive] [--force]",
+    "USAGE moot open --name NAME --topic TOPIC (--spec TEXT | --spec - | --spec-file PATH | --spec-file -) [--agent ID] [--role ROLE] [--workspace PATH] [--observer] [--archive] [--force] [--no-gc]",
     "Creates a room, registers it and prints the spec plus the rules card.",
+    "Zombie rooms are collected first unless --no-gc is given.",
     "--spec - and --spec-file - read the spec from stdin; --force reuses a name that is still open."
   ],
   join: [
-    "USAGE moot join --room ID [--agent ID] [--role ROLE] [--observer] [--force] [--n 8]",
+    "USAGE moot join --room ID [--agent ID] [--role ROLE] [--observer] [--force] [--n 8] [--no-gc]",
     "Joins a room and prints the last --n unread messages in full.",
+    "Zombie rooms are collected first unless --no-gc is given.",
     "A room that is already verifying or closing admits new members as observers."
   ],
   post: [
@@ -23195,18 +23323,18 @@ var COMMAND_HELP = {
     "A control type delegates to signal with the body as the summary.",
     "--ws-dirty is forwarded to signal for PROPOSE_DONE and ignored for message types."
   ],
-  show: ["USAGE moot show --room ID --id msg_ID|iss_ID"],
+  show: ["USAGE moot show --room ID [--agent ID] --id msg_ID|iss_ID"],
   review: [
     "USAGE moot review --room ID [--agent ID] --sha SHA --verdict PASS|COMMENT (--body TEXT | --body - | --body-file PATH | --body-file -) [--reply true|false]",
     "Appends a review note to the commit and wakes its author when a reply is due."
   ],
   file: [
-    "USAGE moot file list --room ID [--ref R]",
-    "USAGE moot file read --room ID --path P [--start N] [--end M] [--ref R]",
+    "USAGE moot file list --room ID [--agent ID] [--ref R]",
+    "USAGE moot file read --room ID [--agent ID] --path P [--start N] [--end M] [--ref R]",
     "USAGE moot file write --room ID [--agent ID] --path P (--body TEXT | --body - | --from PATH | --body-file PATH | --body-file -) [--pr SLUG] [--message TEXT]",
     "USAGE moot file diff --room ID [--agent ID] --pr SLUG",
     "USAGE moot file merge --room ID [--agent ID] --pr SLUG [--message TEXT]",
-    "USAGE moot file export --room ID --path P --out PATH [--ref R] [--force]",
+    "USAGE moot file export --room ID [--agent ID] --path P --out PATH [--ref R] [--force]",
     "Writes to main are allowed only while the room is ACTIVE; --pr writes are not."
   ],
   signal: [
@@ -23226,7 +23354,11 @@ var COMMAND_HELP = {
     "Records the agent and prints the RESUME command; the next writer notifies it.",
     "Only --watchdog spawns a detached stall notifier."
   ],
-  status: ["USAGE moot status", "One line per room, or NO_ROOMS."],
+  status: [
+    "USAGE moot status [--no-gc]",
+    "One line per room, or NO_ROOMS.",
+    "Zombie rooms are collected first unless --no-gc is given."
+  ],
   inspect: [
     "USAGE moot inspect ID|--room ID",
     "Id, status, workspace, spec, members, pending signals, recent events, files."

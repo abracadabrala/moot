@@ -350,8 +350,17 @@ describe('join', () => {
     const id = await openRoom('Auth Refactor');
     await appendControl(id, 'SEALED', 'engine', 'done', { statusAfter: 'SEALED' });
 
-    const err = await expectFailure(joinRun, ['--room', id, '--agent', 'bob']);
+    // --no-gc isolates the sealed refusal: the default GC would purge the room.
+    const err = await expectFailure(joinRun, ['--room', id, '--agent', 'bob', '--no-gc']);
     expect(err.code).toBe('ROOM_SEALED');
+  });
+
+  it('reports a target collected by its own GC pass as ROOM_NOT_FOUND', async () => {
+    const id = await openRoom('Auth Refactor');
+    await appendControl(id, 'SEALED', 'engine', 'done', { statusAfter: 'SEALED' });
+
+    const err = await expectFailure(joinRun, ['--room', id, '--agent', 'bob']);
+    expect(err.code).toBe('ROOM_NOT_FOUND');
   });
 
   it('refuses an agent that already has a live watcher', async () => {

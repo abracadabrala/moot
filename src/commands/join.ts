@@ -7,6 +7,7 @@ import {
   rejectUnexpectedPositional,
 } from '../args';
 import { MootError } from '../core/errors';
+import { gcZombies } from '../core/gc';
 import { Git } from '../core/git';
 import { newUlid, nowIso, short } from '../core/ids';
 import { withRoomLock } from '../core/lock';
@@ -15,7 +16,15 @@ import { roomGitDir } from '../core/paths';
 import { isPidAlive, procIdentity } from '../core/proc';
 import { registryRequire } from '../core/registry';
 import { escapeUntrusted, formatAge, renderEvents } from '../core/render';
-import { addMember, isMember, leaseAgeSec, loadMeta, saveMeta, touchLease } from '../core/room';
+import {
+  addMember,
+  isMember,
+  leaseAgeSec,
+  loadMeta,
+  recordSession,
+  saveMeta,
+  touchLease,
+} from '../core/room';
 import { rulesCard } from '../core/rules';
 import { deriveState, resolveAgent } from '../core/state';
 import { appendEvent, REFS, readEvents, streamTip } from '../core/stream';
@@ -97,12 +106,19 @@ interface JoinOutcome {
 }
 
 export async function run(argv: string[], io: Io): Promise<number> {
-  const parsed = parseArgs(argv, ['observer', 'force']);
-  assertKnownOpts(parsed, ['room', 'agent', 'role', 'observer', 'force', 'n']);
+  const parsed = parseArgs(argv, ['observer', 'force', 'gc']);
+  assertKnownOpts(parsed, ['room', 'agent', 'role', 'observer', 'force', 'n', 'gc']);
   rejectUnexpectedPositional(parsed);
 
   const room = optString(parsed, 'room');
   if (room === undefined || room === '') usage('missing --room');
+
+  // Opportunistic GC (DESIGN 9) runs before the room is required, so a room
+  // collected by this pass fails below with the normal ROOM_NOT_FOUND.
+  const removed = optBool(parsed, 'gc', true) ? await gcZombies() : [];
+  if (removed.length > 0) {
+    io.out(`GC removed=${removed.length} ids=${removed.join(',')}`);
+  }
 
   // DESIGN 4.1: an unregistered room is ROOM_NOT_FOUND even if its directory
   // still exists, so this is the first thing every room command does.
@@ -115,6 +131,8 @@ export async function run(argv: string[], io: Io): Promise<number> {
   const force = optBool(parsed, 'force');
   const n = optInt(parsed, 'n') ?? DEFAULT_N;
   if (n < 1) usage('option --n expects a positive integer');
+
+  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
 
   const git = new Git(roomGitDir(room));
 

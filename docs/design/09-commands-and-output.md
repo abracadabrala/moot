@@ -25,7 +25,7 @@ ASK_HUMAN: several rooms match; ask the human which one to join
 ```
 A GC that removed rooms adds `GC removed=2 ids=a,b`.
 
-**`moot open --name NAME --topic TOPIC (--spec TEXT | --spec-file PATH | --spec-file -) [--agent ID] [--role ROLE] [--workspace PATH] [--observer] [--archive] [--force]`** — under the registry lock: if a room with the same slugified name is in the registry and not `SEALED` and `--force` is absent → `ROOM_EXISTS` with the existing id. Otherwise create the room, add the registry entry. `--spec-file -` reads stdin. Spec <= 4000 chars.
+**`moot open --name NAME --topic TOPIC (--spec TEXT | --spec-file PATH | --spec-file -) [--agent ID] [--role ROLE] [--workspace PATH] [--observer] [--archive] [--force] [--no-gc]`** — runs `gcZombies` before the name check unless `--no-gc`; a GC that removed rooms prints `GC removed=...` first. Under the registry lock: if a room with the same slugified name is in the registry and not `SEALED` and `--force` is absent → `ROOM_EXISTS` with the existing id. Otherwise create the room, add the registry entry. `--spec-file -` reads stdin. Spec <= 4000 chars.
 
 ```
 ROOM 20261206-auth-refactor ACTIVE
@@ -36,7 +36,7 @@ SPEC
 <rules card>
 ```
 
-**`moot join --room ID [--agent ID] [--role ROLE] [--observer] [--force] [--n 8]`** — a room whose derived state is `SEALED` cannot be joined (`ROOM_SEALED`). Otherwise a non-member joins with the default role `member`, or as an observer when `--observer` is given or the derived state is `VERIFYING`/`CLOSING` (then prints `JOINED_AS_OBSERVER state=VERIFYING`). An existing member keeps its flags; `--role` updates the label while `ACTIVE`. Appends a `MEMBER_JOIN` stream event for new members. Shows the last `n` unseen messages in full, older or already-seen messages as index lines (at most 40), and marks the delivered ones seen.
+**`moot join --room ID [--agent ID] [--role ROLE] [--observer] [--force] [--n 8] [--no-gc]`** — runs `gcZombies` before requiring the room unless `--no-gc`; a target room removed by that pass fails with `ROOM_NOT_FOUND`, and a GC that removed rooms prints `GC removed=...` first. A room whose derived state is `SEALED` cannot be joined (`ROOM_SEALED`). Otherwise a non-member joins with the default role `member`, or as an observer when `--observer` is given or the derived state is `VERIFYING`/`CLOSING` (then prints `JOINED_AS_OBSERVER state=VERIFYING`). An existing member keeps its flags; `--role` updates the label while `ACTIVE`. Appends a `MEMBER_JOIN` stream event for new members. Shows the last `n` unseen messages in full, older or already-seen messages as index lines (at most 40), and marks the delivered ones seen.
 
 ```
 ROOM 20261206-auth-refactor ACTIVE
@@ -61,14 +61,14 @@ DUPLICATE msg_01JEC9X2K8 sha=4b81c2e cursor=1a2b3c4
 ```
 `sha=` is the message commit; `cursor=` is the stream commit carrying the event. A duplicate appended nothing, so its cursor is the current tip.
 
-**`moot show --room ID --id msg_ID|iss_ID`** — the full message, or every message of the issue, each wrapped.
+**`moot show --room ID [--agent ID] --id msg_ID|iss_ID`** — the full message, or every message of the issue, each wrapped. `--agent` only records the MCP session; it changes no output.
 
 **`moot review --room ID [--agent ID] --sha SHA --verdict PASS|COMMENT (--body TEXT | --body-file PATH | --body-file -) [--reply true|false]`** — calls `notifyParked` after the write returns.
 ```
 REVIEWED sha=4b81c2e verdict=COMMENT by=claude-arch note=note_01JEC9X2K8 cursor=1a2b3c4
 ```
 
-**`moot file list|read|write|diff|merge|export ...`** — options per [section 6](06-core-modules.md): `list --room ID [--ref R]`, `read --room ID --path P [--start N] [--end M] [--ref R]`, `write --room ID [--agent ID] --path P (--body TEXT | --body - | --from PATH | --body-file PATH | --body-file -) [--pr SLUG] [--message TEXT]`, `diff --room ID [--agent ID] --pr SLUG`, `merge --room ID [--agent ID] --pr SLUG [--message TEXT]`, `export --room ID --path P --out PATH [--ref R] [--force]`. `--body-file` is an alias on `write`: `--body-file -` reads stdin like `--body -`, `--body-file PATH` reads a file like `--from PATH`, and at most one of `--body`, `--from` and `--body-file` may be given.
+**`moot file list|read|write|diff|merge|export ...`** — options per [section 6](06-core-modules.md): `list --room ID [--agent ID] [--ref R]`, `read --room ID [--agent ID] --path P [--start N] [--end M] [--ref R]`, `write --room ID [--agent ID] --path P (--body TEXT | --body - | --from PATH | --body-file PATH | --body-file -) [--pr SLUG] [--message TEXT]`, `diff --room ID [--agent ID] --pr SLUG`, `merge --room ID [--agent ID] --pr SLUG [--message TEXT]`, `export --room ID [--agent ID] --path P --out PATH [--ref R] [--force]`. `--agent` on `list`, `read` and `export` only records the MCP session; it changes no output. `--body-file` is an alias on `write`: `--body-file -` reads stdin like `--body -`, `--body-file PATH` reads a file like `--from PATH`, and at most one of `--body`, `--from` and `--body-file` may be given.
 
 ```
 FILES ref=main tip=4b81c2e count=1
@@ -138,7 +138,7 @@ PARKED room=20261206-auth-refactor agent=claude notify=writer
 RESUME moot watch --room 20261206-auth-refactor --agent claude --since 4b81c2e --timeout 3600
 ```
 
-**`moot status`** — one line per room: `ROOM {id} {status} members={n} live={n} updated={ISO} topic="{topic}"`, or `NO_ROOMS`.
+**`moot status [--no-gc]`** — runs `gcZombies` first unless `--no-gc`, then prints one line per room: `ROOM {id} {status} members={n} live={n} updated={ISO} topic="{topic}"`, or `NO_ROOMS`. A GC that removed rooms adds `GC removed=...`.
 **`moot inspect ID|--room ID`** — id, status, workspace, spec, members with liveness, pending verify/acks (the `VERIFY` line carries `ws_dirty=true` when the proposal recorded an inexact snapshot), the last 10 stream events as index lines, the file list. `--room ID` is an alternative to the positional: supply one of them, and if both are supplied they must agree.
 **`moot abort ID --reason TEXT [--yes]`** and **`moot kick --room ID --agent ID --reason TEXT [--yes]`** — human commands. Without a TTY on stdin they require `--yes` (`NEEDS_CONFIRM` otherwise). They print no cursor: no agent consumes their result, and after an abort the room is purged.
 **`moot whoami`** — the detected agent id.

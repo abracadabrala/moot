@@ -15,6 +15,7 @@ export function roomGitDir(id: string): string;           // <home>/rooms/<id>/m
 export function metaPath(id: string): string;             // <home>/rooms/<id>/meta.json
 export function roomLockPath(id: string): string;         // <home>/rooms/<id>/.lock
 export function leasePath(id: string, agent: string): string;   // <home>/rooms/<id>/leases/<agent>.alive
+export function sessionPath(id: string, agent: string): string; // <home>/rooms/<id>/leases/<agent>.session
 export function seenPath(id: string, agent: string): string;    // <home>/rooms/<id>/seen/<agent>
 export function waitStreakPath(id: string, agent: string): string;
 export function notifyStampPath(id: string, agent: string): string;  // <home>/rooms/<id>/notify/<agent>
@@ -121,6 +122,7 @@ export function saveMeta(meta: RoomMeta): Promise<void>;            // caller ho
 export function createRoom(input: { name: string; topic: string; spec: string; workspace: string | null; agent: string; role: string; observer: boolean; archive: boolean }): Promise<RoomMeta>;
 export function touchLease(id: string, agent: string): Promise<void>;
 export function leaseAgeSec(id: string, agent: string): Promise<number | null>;
+export function recordSession(id: string, agent: string, pid: number): Promise<void>;
 export function addMember(meta: RoomMeta, agent: string, role: string, observer: boolean): void;
 export function isMember(meta: RoomMeta, agent: string): boolean;
 export function activeMembers(meta: RoomMeta): string[];            // not observer, not kicked, sorted
@@ -131,6 +133,8 @@ export function clearParked(id: string, agent: string): Promise<void>;    // tak
 export function listRoomIds(): Promise<string[]>;
 ```
 `createRoom` creates `moot.git`, `leases/`, writes `meta.json` with the opener as the first member, and does **not** touch the registry (the caller adds the entry under the registry lock). It does not choose the final id; `open` handles collisions by appending `-2`, `-3`. A new room starts with `parked: []`, and `setParked` / `clearParked` maintain it. Process identity comes from proc.ts.
+
+`recordSession` validates both ids, appends `pid` to `<room>/leases/<agent>.session` once, and keeps the 16 most recent pids. The file holds one decimal pid per line; the rewrite goes through a temp file in the same directory and a rename. Every filesystem failure is swallowed: the session file is a GC hint, never a reason for a room operation to fail. A command calls it after the room and the agent are resolved and only when `Io.sessionPid` is set.
 
 ### registry.ts
 ```ts
@@ -188,7 +192,9 @@ export function appendHistory(line: string): Promise<void>;
 ```
 `finalizePurge`: wait up to 8 s (poll every 200 ms) for every registered watcher pid to exit; for each survivor send `SIGTERM` only if `procIdentity(pid)` still matches the recorded `lstart` **and** the command line contains `moot` and the room id; then, under the room lock: confirm the state is `SEALED`; write the history line when `meta.archive` is set; remove the registry entry (registry lock, taken inside the room lock); and only then remove the room directory (after `assertRoomId` and after checking that the resolved path is a direct child of `roomsDir()` and contains `meta.json`). Index first, directory second: a concurrent `list` or `join` must never see a half-deleted room, and a crash between the two steps leaves an unregistered directory that `gcZombies` removes.
 
-`gcZombies` (default `ttlMs` 48 h) removes, and returns the ids of: registry entries whose directory no longer exists (the entry is dropped); directories without a readable `meta.json` older than 60 s; directories not present in the registry and older than 60 s; rooms whose derived state is `SEALED` (via `finalizePurge`); rooms with no live watcher whose `updated_at` is older than the TTL (re-checked under the room lock: a watcher that registered since the first look blocks the removal). It never touches a room with a live watcher.
+`gcZombies` (default `ttlMs` 48 h) removes, and returns the ids of: registry entries whose directory no longer exists (the entry is dropped); directories without a readable `meta.json` older than 60 s; directories not present in the registry and older than 60 s; rooms whose derived state is `SEALED` (via `finalizePurge`); registered rooms with no live watcher whose members' sessions have all ended; and, only when some non-kicked member has no session file, rooms whose `updated_at` is older than the TTL (re-checked under the room lock: a watcher that registered since the first look blocks the removal). It never touches a room with a live watcher.
+
+The session rule reads `<room>/leases/<agent>.session` for every non-kicked member and treats every integer greater than 1 in those files as a session pid. When at least one pid is found and every non-kicked member has a session file, a live pid keeps the room; when none is alive, the room is purged with `purgeStaleRoom` once the newest session-file mtime is at least `MOOT_GC_SESSION_GRACE_MS` old (default 60 000 ms). A member without a session file — a CLI member, or a room created before sessions existed — keeps the 48 h inactivity rule.
 
 History line: `{ISO} room={id} event=SEALED|ABORTED by={agent} topic="{topic}" summary="{first 200 chars of the last verify summary}"`. Aborts are always logged, whatever `archive` says.
 

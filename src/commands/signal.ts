@@ -12,7 +12,7 @@ import { short } from '../core/ids';
 import { notifyParked } from '../core/notify';
 import { roomGitDir } from '../core/paths';
 import { registryRequire, registryUpdate } from '../core/registry';
-import { roomExists } from '../core/room';
+import { recordSession, roomExists } from '../core/room';
 import { resolveAgent, type SignalInput, type SignalResult, signal } from '../core/state';
 import { streamTip } from '../core/stream';
 import type { Io } from '../types';
@@ -98,6 +98,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
   }
 
   await registryRequire(room);
+  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
   const result = await signal({
     room,
     agent,

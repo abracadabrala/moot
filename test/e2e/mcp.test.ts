@@ -114,6 +114,10 @@ class McpClient {
     });
   }
 
+  get pid(): number | undefined {
+    return this.proc.pid;
+  }
+
   private onData(chunk: string): void {
     this.buffer += chunk;
     for (;;) {
@@ -575,6 +579,41 @@ describe('mcp over stdio', () => {
     expect(Object.keys(meta.members).sort()).toEqual(
       ['alice', 'explicit', firstId, secondId].sort(),
     );
+  });
+
+  it('collects a room after the MCP server that opened it has exited', async () => {
+    const client = await startClient();
+    const opened = expectOk(
+      await client.call('moot_room', {
+        op: 'open',
+        name: 'session-room',
+        topic: 'session gc',
+        spec: 'The server process is the session.',
+        agent: 'alice',
+      }),
+    );
+    const room = roomIdOf(opened);
+    const pid = client.pid;
+    if (pid === undefined) throw new Error('the MCP server has no pid');
+
+    const sessionFile = path.join(homeDir(), 'rooms', room, 'leases', 'alice.session');
+    expect((await readFile(sessionFile, 'utf8')).trim()).toBe(String(pid));
+
+    // While the server is alive, even a zero grace keeps the room.
+    const alive = await cli(['list'], { MOOT_GC_SESSION_GRACE_MS: '0' });
+    expect(alive.code, alive.stdout).toBe(0);
+    expect(alive.stdout).toContain('ROOMS 1');
+    expect(alive.stdout).not.toContain('GC removed=');
+
+    await client.close();
+    const dead = await cli(['list'], { MOOT_GC_SESSION_GRACE_MS: '0' });
+    expect(dead.code, dead.stdout).toBe(0);
+    expect(dead.stdout).toContain('GC removed=1 ids=');
+    expect(dead.stdout).toContain(room);
+    await waitFor(async () => !(await pathExists(path.join(homeDir(), 'rooms', room))), {
+      what: 'room directory removed after the MCP session ended',
+    });
+    expect((await readRegistry()).rooms).toHaveLength(0);
   });
 
   it('moot_room drives list, open and join, appending the rules card', async () => {

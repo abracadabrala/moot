@@ -8,13 +8,14 @@ import {
   rejectUnexpectedPositional,
 } from '../args';
 import { isMootError, MootError } from '../core/errors';
+import { gcZombies } from '../core/gc';
 import { Git } from '../core/git';
 import { short, slugify } from '../core/ids';
 import { withRegistryLock } from '../core/lock';
 import { roomGitDir } from '../core/paths';
 import { type RegistryEntry, readRegistry, registryAddLocked } from '../core/registry';
 import { escapeUntrusted } from '../core/render';
-import { createRoom, roomExists } from '../core/room';
+import { createRoom, recordSession, roomExists } from '../core/room';
 import { rulesCard } from '../core/rules';
 import { resolveAgent } from '../core/state';
 import { streamTip } from '../core/stream';
@@ -79,7 +80,7 @@ function memberLabel(agent: string, member: Member): string {
 }
 
 export async function run(argv: string[], io: Io): Promise<number> {
-  const parsed = parseArgs(argv, ['observer', 'archive', 'force']);
+  const parsed = parseArgs(argv, ['observer', 'archive', 'force', 'gc']);
   assertKnownOpts(parsed, [
     'name',
     'topic',
@@ -91,6 +92,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
     'observer',
     'archive',
     'force',
+    'gc',
   ]);
   rejectUnexpectedPositional(parsed, {
     hint: 'quote text that contains spaces, or pipe it with --spec-file -',
@@ -114,6 +116,13 @@ export async function run(argv: string[], io: Io): Promise<number> {
   const force = optBool(parsed, 'force');
 
   const baseSlug = slugify(name);
+
+  // Opportunistic GC (DESIGN 9): the collection runs before the name check, so
+  // a dead room that still holds this name no longer blocks the open.
+  const removed = optBool(parsed, 'gc', true) ? await gcZombies() : [];
+  if (removed.length > 0) {
+    io.out(`GC removed=${removed.length} ids=${removed.join(',')}`);
+  }
 
   // DESIGN 9: the name check and the new entry share one registry critical
   // section, so two simultaneous opens of the same name cannot both win.
@@ -177,6 +186,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
   });
 
   const cursor = short(await streamTip(new Git(roomGitDir(created.id))));
+  if (io.sessionPid !== undefined) await recordSession(created.id, agent, io.sessionPid);
   io.out(`ROOM ${created.id} ${created.status}`);
   io.out(`CURSOR ${cursor}`);
   io.out(`MEMBERS ${memberLabel(agent, created.members[agent])}`);

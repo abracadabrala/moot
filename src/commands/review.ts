@@ -12,6 +12,7 @@ import { short } from '../core/ids';
 import { reviewCommit } from '../core/messages';
 import { notifyParked } from '../core/notify';
 import { registryRequire } from '../core/registry';
+import { recordSession } from '../core/room';
 import { resolveAgent } from '../core/state';
 import type { Io } from '../types';
 
@@ -76,6 +77,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
   const reply = replyOpt(parsed);
 
   await registryRequire(room);
+  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
   const body = await readBody(parsed);
 
   const result = await reviewCommit({ room, agent, sha, verdict, body, reply });

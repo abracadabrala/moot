@@ -607,7 +607,9 @@ describe('sealed rooms', () => {
       expectError(result, 'ROOM_SEALED');
     }
 
-    const join = await moot(['join', '--room', room, '--agent', 'bob']);
+    // --no-gc keeps the sealed room for the reads below; join's default GC
+    // would collect it.
+    const join = await moot(['join', '--room', room, '--agent', 'bob', '--no-gc']);
     expectError(join, 'ROOM_SEALED');
 
     const read = await moot(['file', 'read', '--room', room, '--path', 'docs/plan.md']);

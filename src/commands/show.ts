@@ -4,7 +4,8 @@ import { MootError } from '../core/errors';
 import { showMessage } from '../core/messages';
 import { registryRequire } from '../core/registry';
 import { renderEvents } from '../core/render';
-import { loadMeta } from '../core/room';
+import { loadMeta, recordSession } from '../core/room';
+import { resolveAgent } from '../core/state';
 import type { Io } from '../types';
 
 function requireOpt(parsed: ParsedArgs, key: string): string {
@@ -20,12 +21,14 @@ const FULL = { maxBodyChars: Number.POSITIVE_INFINITY, maxTotalChars: Number.POS
 
 export async function run(argv: string[], io: Io): Promise<number> {
   const parsed = parseArgs(argv);
-  assertKnownOpts(parsed, ['room', 'id']);
+  assertKnownOpts(parsed, ['room', 'id', 'agent']);
   rejectUnexpectedPositional(parsed);
 
   const room = requireOpt(parsed, 'room');
+  const agent = resolveAgent(optString(parsed, 'agent'));
   const id = requireOpt(parsed, 'id');
   await registryRequire(room);
+  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
   const meta = await loadMeta(room);
 
   const entries = await showMessage(room, id);

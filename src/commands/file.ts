@@ -21,18 +21,19 @@ import {
 import { short } from '../core/ids';
 import { registryRequire } from '../core/registry';
 import { escapeUntrusted, newNonce, wrapUntrusted } from '../core/render';
+import { recordSession } from '../core/room';
 import { resolveAgent } from '../core/state';
 import type { Io } from '../types';
 
 const NONCE = newNonce();
 
 const SUBCOMMAND_OPTS: Record<string, string[]> = {
-  list: ['room', 'ref'],
-  read: ['room', 'path', 'start', 'end', 'ref'],
+  list: ['room', 'agent', 'ref'],
+  read: ['room', 'agent', 'path', 'start', 'end', 'ref'],
   write: ['room', 'agent', 'path', 'body', 'from', 'body-file', 'pr', 'message'],
   diff: ['room', 'agent', 'pr'],
   merge: ['room', 'agent', 'pr', 'message'],
-  export: ['room', 'path', 'out', 'ref', 'force'],
+  export: ['room', 'agent', 'path', 'out', 'ref', 'force'],
 };
 
 function usage(message: string): never {
@@ -112,19 +113,23 @@ function printFiles(io: Io, result: Awaited<ReturnType<typeof listFiles>>): void
 
 async function runList(parsed: ParsedArgs, io: Io): Promise<number> {
   const room = required(parsed, 'room');
+  const agent = resolveAgent(optString(parsed, 'agent'));
   const ref = optString(parsed, 'ref');
   await registryRequire(room);
+  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
   printFiles(io, await listFiles(room, ref));
   return 0;
 }
 
 async function runRead(parsed: ParsedArgs, io: Io): Promise<number> {
   const room = required(parsed, 'room');
+  const agent = resolveAgent(optString(parsed, 'agent'));
   const filePath = required(parsed, 'path');
   const ref = optString(parsed, 'ref');
   const start = optInt(parsed, 'start');
   const end = optInt(parsed, 'end');
   await registryRequire(room);
+  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
 
   const result = await readFile(room, filePath, { ref, start, end });
   io.out(
@@ -144,6 +149,7 @@ async function runWrite(parsed: ParsedArgs, io: Io): Promise<number> {
   const message = optString(parsed, 'message');
   const content = await contentSource(parsed);
   await registryRequire(room);
+  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
 
   const result = await writeFile(room, agent, filePath, content, { pr, message });
   const prefix = result.unchanged ? 'UNCHANGED' : 'WROTE';
@@ -159,6 +165,7 @@ async function runDiff(parsed: ParsedArgs, io: Io): Promise<number> {
   const agent = resolveAgent(optString(parsed, 'agent'));
   const pr = required(parsed, 'pr');
   await registryRequire(room);
+  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
 
   const { stat, patch } = await diffPr(room, agent, pr);
   const display = `pr/${agent}-${pr}`;
@@ -174,6 +181,7 @@ async function runMerge(parsed: ParsedArgs, io: Io): Promise<number> {
   const pr = required(parsed, 'pr');
   const message = optString(parsed, 'message');
   await registryRequire(room);
+  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
 
   const result = await mergePr(room, agent, pr, message);
   io.out(
@@ -184,11 +192,13 @@ async function runMerge(parsed: ParsedArgs, io: Io): Promise<number> {
 
 async function runExport(parsed: ParsedArgs, io: Io): Promise<number> {
   const room = required(parsed, 'room');
+  const agent = resolveAgent(optString(parsed, 'agent'));
   const filePath = required(parsed, 'path');
   const out = required(parsed, 'out');
   const ref = optString(parsed, 'ref');
   const force = optBool(parsed, 'force');
   await registryRequire(room);
+  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
 
   const result = await exportFile(room, filePath, out, { ref, force });
   io.out(

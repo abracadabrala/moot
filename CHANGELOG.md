@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A room whose members all worked through MCP servers is collected within a minute after the last
+  session ends; rooms with a CLI member keep the 48-hour inactivity rule.
+
 ### Changed
 
 - The README and `docs/install.md` lead with the standard MCP configuration and give the install

@@ -1,4 +1,5 @@
-import { assertKnownOpts, parseArgs, rejectUnexpectedPositional } from '../args';
+import { assertKnownOpts, optBool, parseArgs, rejectUnexpectedPositional } from '../args';
+import { gcZombies } from '../core/gc';
 import { Git } from '../core/git';
 import { roomGitDir } from '../core/paths';
 import { isPidAlive, procIdentity } from '../core/proc';
@@ -32,9 +33,11 @@ async function liveCount(meta: RoomMeta): Promise<number> {
 }
 
 export async function run(argv: string[], io: Io): Promise<number> {
-  const parsed = parseArgs(argv);
-  assertKnownOpts(parsed, []);
+  const parsed = parseArgs(argv, ['gc']);
+  assertKnownOpts(parsed, ['gc']);
   rejectUnexpectedPositional(parsed);
+
+  const removed = optBool(parsed, 'gc', true) ? await gcZombies() : [];
 
   const registry = await readRegistry();
   const rooms = [...registry.rooms].sort((a, b) => a.id.localeCompare(b.id));
@@ -57,5 +60,8 @@ export async function run(argv: string[], io: Io): Promise<number> {
   }
 
   if (printed === 0) io.out('NO_ROOMS');
+  if (removed.length > 0) {
+    io.out(`GC removed=${removed.length} ids=${removed.join(',')}`);
+  }
   return 0;
 }

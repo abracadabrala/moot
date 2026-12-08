@@ -7,8 +7,8 @@ import { roomGitDir } from '../core/paths';
 import { isPidAlive, procIdentity } from '../core/proc';
 import { registryRequire } from '../core/registry';
 import { escapeUntrusted, formatAge, renderEvents } from '../core/render';
-import { leaseAgeSec, loadMeta } from '../core/room';
-import { deriveState, requiredAcks, requiredVerifiers } from '../core/state';
+import { leaseAgeSec, loadMeta, recordSession } from '../core/room';
+import { deriveState, requiredAcks, requiredVerifiers, resolveAgent } from '../core/state';
 import { readEvents } from '../core/stream';
 import type { Io, RoomMeta } from '../types';
 
@@ -67,7 +67,9 @@ export async function run(argv: string[], io: Io): Promise<number> {
   const id = positional ?? room;
   if (id === undefined) throw new MootError('USAGE', 'usage: moot inspect ID|--room ID');
 
+  const agent = resolveAgent(optString(parsed, 'agent'));
   await registryRequire(id);
+  if (io.sessionPid !== undefined) await recordSession(id, agent, io.sessionPid);
   const meta = await loadMeta(id);
   const git = new Git(roomGitDir(id));
   const state = await deriveState(git, meta);

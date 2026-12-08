@@ -10,6 +10,7 @@ import { isMootError, MootError } from '../core/errors';
 import { short } from '../core/ids';
 import { registryRequire } from '../core/registry';
 import { escapeUntrusted, formatAge, renderEvents, renderPeers } from '../core/render';
+import { recordSession } from '../core/room';
 import { resolveAgent } from '../core/state';
 import { watch } from '../core/watcher';
 import type { Io } from '../types';
@@ -40,6 +41,8 @@ export async function run(argv: string[], io: Io): Promise<number> {
     }
     throw err;
   }
+
+  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
 
   let result: Awaited<ReturnType<typeof watch>>;
   try {

@@ -98,6 +98,12 @@ export interface Io {
    * and appends the CLI card.
    */
   mcp?: { engine: string };
+  /**
+   * Set by the MCP server to its own pid. Every command that resolves a room
+   * and an agent records it as that agent's session; when the server process
+   * exits, GC can collect a room whose members all have ended sessions.
+   */
+  sessionPid?: number;
 }
 export type CommandRun = (argv: string[], io: Io) => Promise<number>;
 

@@ -9,7 +9,7 @@ import { MootError } from '../core/errors';
 import { finalizePurge } from '../core/gc';
 import { notifyParked } from '../core/notify';
 import { registryRequire, registryUpdate } from '../core/registry';
-import { roomExists } from '../core/room';
+import { recordSession, roomExists } from '../core/room';
 import { kick, resolveAgent } from '../core/state';
 import type { Io } from '../types';
 
@@ -30,6 +30,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
     throw new MootError('NEEDS_CONFIRM', 'run interactively or pass --yes');
   }
   const by = resolveAgent();
+  if (io.sessionPid !== undefined) await recordSession(room, by, io.sessionPid);
   const result = await kick(room, target, by, reason);
 
   await registryUpdate(room, { status: result.status }).catch(() => undefined);

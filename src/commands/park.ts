@@ -8,6 +8,7 @@ import {
 import { MootError } from '../core/errors';
 import { park } from '../core/notify';
 import { registryRequire } from '../core/registry';
+import { recordSession } from '../core/room';
 import { resolveAgent } from '../core/state';
 import type { Io } from '../types';
 
@@ -22,6 +23,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
   const since = optString(parsed, 'since') ?? null;
 
   await registryRequire(room);
+  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
   const result = await park({
     room,
     agent,

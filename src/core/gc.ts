@@ -1,14 +1,14 @@
-import { appendFile, lstat, mkdir, rm, stat } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { RoomMeta, RoomState, Watcher } from '../types';
 import { isMootError, MootError } from './errors';
 import { Git } from './git';
 import { nowIso } from './ids';
 import { withRoomLock } from './lock';
-import { historyPath, mootHome, roomDir, roomGitDir, roomsDir } from './paths';
+import { historyPath, mootHome, roomDir, roomGitDir, roomsDir, sessionPath } from './paths';
 import { isPidAlive, procIdentity } from './proc';
 import { readRegistry, registryRemove } from './registry';
-import { assertRoomId, listRoomIds, loadMeta, roomExists } from './room';
+import { assertAgentId, assertRoomId, listRoomIds, loadMeta, roomExists } from './room';
 import { deriveState } from './state';
 import { REFS } from './stream';
 import { parseCommit } from './trailers';
@@ -17,6 +17,7 @@ const ORPHAN_GRACE_MS = 60_000;
 const PURGE_POLL_MS = 200;
 const PURGE_GRACE_DEFAULT_MS = 8000;
 const GC_TTL_DEFAULT_MS = 172_800_000;
+const GC_SESSION_GRACE_DEFAULT_MS = 60_000;
 const HISTORY_SUMMARY_CHARS = 200;
 
 function envMs(name: string, fallback: number): number {
@@ -55,6 +56,62 @@ async function dirAgeMs(id: string): Promise<number | null> {
  */
 function liveWatchers(meta: RoomMeta): Watcher[] {
   return meta.watchers.filter((watcher) => isPidAlive(watcher.pid));
+}
+
+interface SessionScan {
+  /** Every valid pid (an integer greater than 1) in the members' session files. */
+  pids: Set<number>;
+  /** The newest mtime among the session files that exist, or null. */
+  newestMtimeMs: number | null;
+  /** Non-kicked members. */
+  members: number;
+  /** Non-kicked members with a session file. */
+  withSession: number;
+}
+
+/**
+ * Reads `<room>/leases/<agent>.session` for every non-kicked member. A file
+ * with no valid pid still counts as a session file; when no file holds a
+ * valid pid, the room falls back to the inactivity rule.
+ */
+async function scanSessions(room: string, meta: RoomMeta): Promise<SessionScan> {
+  const pids = new Set<number>();
+  let newestMtimeMs: number | null = null;
+  let members = 0;
+  let withSession = 0;
+
+  for (const [agent, member] of Object.entries(meta.members)) {
+    if (member.kicked) continue;
+    members += 1;
+    let file: string;
+    try {
+      assertAgentId(agent);
+      file = sessionPath(room, agent);
+    } catch {
+      continue; // a hostile or corrupt member key never builds a path
+    }
+    let raw: string;
+    try {
+      raw = await readFile(file, 'utf8');
+    } catch {
+      continue;
+    }
+    withSession += 1;
+    for (const line of raw.split(/\r?\n/)) {
+      const text = line.trim();
+      if (!/^\d+$/.test(text)) continue;
+      const pid = Number(text);
+      if (Number.isSafeInteger(pid) && pid > 1) pids.add(pid);
+    }
+    try {
+      const mtimeMs = (await stat(file)).mtimeMs;
+      if (newestMtimeMs === null || mtimeMs > newestMtimeMs) newestMtimeMs = mtimeMs;
+    } catch {
+      // The file vanished after the read; its pids still count.
+    }
+  }
+
+  return { pids, newestMtimeMs, members, withSession };
 }
 
 /**
@@ -325,6 +382,23 @@ export async function gcZombies(opts: { ttlMs?: number } = {}): Promise<string[]
       if (age !== null && age > ORPHAN_GRACE_MS) {
         await removeBrokenDir(id);
         removed.add(id);
+      }
+      continue;
+    }
+
+    // When every non-kicked member has a session file, those sessions decide
+    // the room's fate: a live pid keeps it, and dead pids collect it once the
+    // newest session file is older than the grace. A member without a session
+    // file (a CLI member, or a room predating sessions) keeps the 48 h rule.
+    const sessions = await scanSessions(id, meta);
+    const withoutSession = sessions.members - sessions.withSession;
+    if (sessions.pids.size > 0 && withoutSession === 0) {
+      if ([...sessions.pids].some((pid) => isPidAlive(pid))) continue;
+      const graceMs = envMs('MOOT_GC_SESSION_GRACE_MS', GC_SESSION_GRACE_DEFAULT_MS);
+      const newest = sessions.newestMtimeMs ?? 0;
+      if (Date.now() - newest >= graceMs) {
+        await purgeStaleRoom(id);
+        if (!(await roomExists(id))) removed.add(id);
       }
       continue;
     }

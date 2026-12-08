@@ -16,11 +16,12 @@ import { isMootError, MootError } from './errors';
 import { Git } from './git';
 import { nowIso, slugify } from './ids';
 import { withRoomLock } from './lock';
-import { leasePath, metaPath, roomDir, roomGitDir, roomsDir } from './paths';
+import { leasePath, metaPath, roomDir, roomGitDir, roomsDir, sessionPath } from './paths';
 
 const ROOM_ID_RE = /^\d{8}-[a-z0-9][a-z0-9-]{0,63}$/;
 const AGENT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const DEFAULT_MAX_HOPS = 8;
+const SESSION_PID_LIMIT = 16;
 
 /** Process identity lives in proc.ts so lock.ts can use it without importing room.ts. */
 export { isPidAlive, procIdentity } from './proc';
@@ -215,6 +216,49 @@ export async function leaseAgeSec(id: string, agent: string): Promise<number | n
     return Math.max(0, Math.floor((Date.now() - info.mtimeMs) / 1000));
   } catch {
     return null;
+  }
+}
+
+/** The decimal pid lines of a session file; junk lines are ignored. */
+function sessionPids(raw: string): number[] {
+  const pids: number[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const text = line.trim();
+    if (!/^\d+$/.test(text)) continue;
+    const pid = Number(text);
+    if (Number.isSafeInteger(pid) && pid > 0) pids.push(pid);
+  }
+  return pids;
+}
+
+/**
+ * Records `pid` as a session of `agent` in `<room>/leases/<agent>.session`.
+ * The file is a GC hint: the write is atomic and best effort, so a failure
+ * never fails the room operation that recorded it. At most the 16 most recent
+ * pids are kept.
+ */
+export async function recordSession(id: string, agent: string, pid: number): Promise<void> {
+  assertRoomId(id);
+  assertAgentId(agent);
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  try {
+    const file = sessionPath(id, agent);
+    const pids = sessionPids(await readFile(file, 'utf8').catch(() => ''));
+    if (pids.includes(pid)) return;
+    pids.push(pid);
+    const tmp = path.join(
+      path.dirname(file),
+      `.${path.basename(file)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`,
+    );
+    try {
+      await writeFile(tmp, `${pids.slice(-SESSION_PID_LIMIT).join('\n')}\n`, 'utf8');
+      await rename(tmp, file);
+    } catch (err) {
+      await rm(tmp, { force: true });
+      throw err;
+    }
+  } catch {
+    // The session file only decides when GC may collect the room.
   }
 }
 
