@@ -10,6 +10,7 @@ import {
 import { isMootError, MootError } from '../core/errors';
 import { gcZombies } from '../core/gc';
 import { Git } from '../core/git';
+import { openNext } from '../core/hints';
 import { short, slugify } from '../core/ids';
 import { withRegistryLock } from '../core/lock';
 import { roomGitDir } from '../core/paths';
@@ -198,5 +199,6 @@ export async function run(argv: string[], io: Io): Promise<number> {
   )) {
     io.out(line);
   }
+  io.out(openNext(io, created.id, agent, cursor));
   return 0;
 }

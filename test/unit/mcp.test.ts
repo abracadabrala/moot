@@ -163,6 +163,12 @@ function commitOf(output: string): string {
   return match?.[1] ?? '';
 }
 
+function cursorOf(output: string): string {
+  const match = /^CURSOR (\S+)/m.exec(output);
+  expect(match).not.toBeNull();
+  return match?.[1] ?? '';
+}
+
 useTempHome();
 
 const exec = promisify(execFile);
@@ -306,6 +312,10 @@ describe('mcp server', () => {
     expect(opened).toContain('ACTIVE');
     expect(opened).toContain('== MOOT RULES');
     const room = roomIdOf(opened);
+    const openCursor = cursorOf(opened);
+    expect(opened).toContain(
+      `NEXT: you are the only member: wait for a peer (moot_msg op=wait (room, since=${openCursor}, timeout=50)); if none joins, tell the human.`,
+    );
 
     const listed = expectOk(await mcp().call('moot_room', { op: 'list' }));
     expect(listed).toContain('ROOMS 1');
@@ -316,6 +326,9 @@ describe('mcp server', () => {
     );
     expect(joined).toContain(`ROOM ${room} ACTIVE`);
     expect(joined).toContain('bob(worker,reviewer');
+    expect(joined).toContain(
+      `NEXT: answer what needs an answer, then wait (moot_msg op=wait (room, since=${cursorOf(joined)}, timeout=50)).`,
+    );
 
     const posted = expectOk(
       await mcp().call('moot_msg', {
@@ -329,6 +342,9 @@ describe('mcp server', () => {
     );
     expect(posted).toContain('POSTED ');
     expect(posted).toContain('hop=1/8');
+    expect(posted).toContain(
+      `NEXT: wait for a reply: moot_msg op=wait (room, since=${/cursor=([0-9a-f]{7})/.exec(posted)?.[1] ?? ''}, timeout=50)`,
+    );
     const message = messageIdOf(posted);
 
     const shown = expectOk(await mcp().call('moot_msg', { op: 'show', room, id: message }));
@@ -345,6 +361,9 @@ describe('mcp server', () => {
       }),
     );
     expect(wrote).toContain('WROTE notes/plan.md ref=main commit=');
+    expect(wrote).toContain(
+      'NEXT: when your part is done: moot_room op=signal (room, type=PROPOSE_DONE, room_sha, summary)',
+    );
     const commit = commitOf(wrote);
 
     const read = expectOk(
@@ -491,6 +510,9 @@ describe('mcp server', () => {
       }),
     );
     expect(waited).toMatch(/^MOOT_IDLE_TIMEOUT room=\S+ cursor=none status=ACTIVE waited=\d+s$/m);
+    expect(waited).toContain(
+      'NEXT: no event yet: park until the next one (moot_msg op=park (room, since=none))',
+    );
   });
 
   it('returns IDLE_PARK_REQUIRED on the third consecutive idle wait', async () => {
@@ -510,10 +532,16 @@ describe('mcp server', () => {
       await mcp().call('moot_msg', { op: 'wait', room, agent: 'bob', timeout: 1 }),
     );
     expect(first).toContain('MOOT_IDLE_TIMEOUT');
+    expect(first).toContain(
+      'NEXT: no event yet: park until the next one (moot_msg op=park (room, since=',
+    );
     const second = expectOk(
       await mcp().call('moot_msg', { op: 'wait', room, agent: 'bob', timeout: 1 }),
     );
     expect(second).toContain('MOOT_IDLE_TIMEOUT');
+    expect(second).toContain(
+      'NEXT: no event yet: park until the next one (moot_msg op=park (room, since=',
+    );
 
     const third = await mcp().call('moot_msg', { op: 'wait', room, agent: 'bob', timeout: 1 });
     expect(third.isError).toBe(true);

@@ -188,8 +188,11 @@ describe('e2e happy path', () => {
       expect(openLines[6]).toBe(
         `== MOOT RULES room=${room} me=alice cursor=${openCursor} status=ACTIVE ==`,
       );
-      expect(openLines[openLines.length - 1]).toBe(
+      expect(openLines[openLines.length - 2]).toBe(
         '7. Looping, or more than 8 hops: stop and ask the human.',
+      );
+      expect(openLines[openLines.length - 1]).toBe(
+        `NEXT: you are the only member: wait for a peer (moot watch --room ${room} --agent alice --since ${openCursor} --timeout 180); if none joins, tell the human.`,
       );
 
       // ---- join -------------------------------------------------------------
@@ -206,8 +209,11 @@ describe('e2e happy path', () => {
       const joinCursor = matchOrThrow(joinLines[5], /^CURSOR ([0-9a-f]{7})$/)[1];
       expect(SHORT_SHA_RE.test(joinCursor)).toBe(true);
       expect(joinLines[6]).toBe('UNREAD 0');
-      expect(joinLines[joinLines.length - 1]).toBe(
+      expect(joinLines[joinLines.length - 2]).toBe(
         '7. Looping, or more than 8 hops: stop and ask the human.',
+      );
+      expect(joinLines[joinLines.length - 1]).toBe(
+        `NEXT: answer what needs an answer, then wait (moot watch --room ${room} --agent bob --since ${joinCursor} --timeout 180).`,
       );
       expect(joined.stdout).toContain(`== MOOT RULES room=${room} me=bob cursor=${joinCursor}`);
 

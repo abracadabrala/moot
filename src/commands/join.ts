@@ -9,6 +9,7 @@ import {
 import { MootError } from '../core/errors';
 import { gcZombies } from '../core/gc';
 import { Git } from '../core/git';
+import { joinNext } from '../core/hints';
 import { newUlid, nowIso, short } from '../core/ids';
 import { withRoomLock } from '../core/lock';
 import { markSeen, readSeen } from '../core/messages';
@@ -274,5 +275,6 @@ export async function run(argv: string[], io: Io): Promise<number> {
   )) {
     io.out(line);
   }
+  io.out(joinNext(io, room, agent, outcome.cursor));
   return 0;
 }

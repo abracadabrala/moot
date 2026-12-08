@@ -11277,6 +11277,54 @@ async function exportFile(room, filePath, out, opts = {}) {
   return { out: destination, bytes: content.length };
 }
 
+// src/core/hints.ts
+function field(value) {
+  return escapeUntrusted(value).replace(/\r\n|\n|\r/g, " ");
+}
+function waitCommand(io2, room, agent, cursor) {
+  const r = field(room);
+  const a = field(agent);
+  const c = field(cursor);
+  return io2.mcp === void 0 ? `moot watch --room ${r} --agent ${a} --since ${c} --timeout 180` : `moot_msg op=wait (room, since=${c}, timeout=50)`;
+}
+function postNext(io2, room, agent, cursor) {
+  return `NEXT: wait for a reply: ${waitCommand(io2, room, agent, cursor)}`;
+}
+function openNext(io2, room, agent, cursor) {
+  return `NEXT: you are the only member: wait for a peer (${waitCommand(
+    io2,
+    room,
+    agent,
+    cursor
+  )}); if none joins, tell the human.`;
+}
+function joinNext(io2, room, agent, cursor) {
+  return `NEXT: answer what needs an answer, then wait (${waitCommand(io2, room, agent, cursor)}).`;
+}
+function fileWriteNext(io2, room, agent) {
+  const r = field(room);
+  const a = field(agent);
+  if (io2.mcp === void 0) {
+    return `NEXT: when your part is done: moot signal --room ${r} --agent ${a} --type PROPOSE_DONE --room-sha SHA --summary ...`;
+  }
+  return "NEXT: when your part is done: moot_room op=signal (room, type=PROPOSE_DONE, room_sha, summary)";
+}
+function eventNext(io2, room, agent, cursor) {
+  return `NEXT: answer what needs an answer, then wait again (${waitCommand(
+    io2,
+    room,
+    agent,
+    cursor
+  )}).`;
+}
+function timeoutNext(io2, room, agent, cursor) {
+  const r = field(room);
+  const a = field(agent);
+  const c = field(cursor);
+  const command = io2.mcp === void 0 ? `moot park --room ${r} --agent ${a} --since ${c}` : `moot_msg op=park (room, since=${c})`;
+  return `NEXT: no event yet: park until the next one (${command})`;
+}
+
 // src/commands/file.ts
 var NONCE = newNonce();
 var SUBCOMMAND_OPTS = {
@@ -11390,6 +11438,7 @@ async function runWrite(parsed, io2) {
   io2.out(
     `${prefix} ${escapeUntrusted(filePath)} ref=${escapeUntrusted(result.ref)} commit=${short(result.commit)} cursor=${short(result.cursor)}${hint}`
   );
+  io2.out(fileWriteNext(io2, room, agent));
   return 0;
 }
 async function runDiff(parsed, io2) {
@@ -11933,18 +11982,18 @@ var MCP_RULES_CARD_TEMPLATE = `== MOOT RULES room={room} me={agent} cursor={curs
 7. Looping, or more than 8 hops: stop and ask the human.
 `;
 var PLACEHOLDER = /\{(room|agent|cursor|status|engine)\}/g;
-function field(value) {
+function field2(value) {
   return escapeUntrusted(value).replace(/\r\n|\n|\r/g, " ");
 }
 function shellField(value) {
-  return field(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\$/g, "\\$").replace(/`/g, "\\`");
+  return field2(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\$/g, "\\$").replace(/`/g, "\\`");
 }
 function rulesCard(ctx, mcp) {
   const values = {
-    room: field(ctx.room),
-    agent: field(ctx.agent),
-    cursor: field(ctx.cursor),
-    status: field(ctx.status)
+    room: field2(ctx.room),
+    agent: field2(ctx.agent),
+    cursor: field2(ctx.cursor),
+    status: field2(ctx.status)
   };
   if (mcp !== void 0) values.engine = shellField(mcp.engine);
   const template = mcp === void 0 ? RULES_CARD_TEMPLATE : MCP_RULES_CARD_TEMPLATE;
@@ -11962,7 +12011,7 @@ var RECENT_SEC = 90;
 function usage3(message) {
   throw new MootError("USAGE", message);
 }
-function field2(value) {
+function field3(value) {
   return escapeUntrusted(value).replace(/\r\n|\n|\r/g, " ");
 }
 function specLines(spec) {
@@ -11990,7 +12039,7 @@ async function livenessCell(room, watchers, agent) {
   return age <= RECENT_SEC ? "recent" : `idle ${formatAge(age)}`;
 }
 async function memberCell(room, watchers, agent, member) {
-  const flags = [field2(member.role), member.observer ? "observer" : "reviewer"];
+  const flags = [field3(member.role), member.observer ? "observer" : "reviewer"];
   if (member.kicked) flags.push("kicked");
   flags.push(await livenessCell(room, watchers, agent));
   return `${agent}(${flags.join(",")})`;
@@ -12057,7 +12106,7 @@ async function run6(argv, io2) {
         reply: false,
         eta: null,
         at: nowIso(),
-        summary: `joined as ${observer ? "observer" : field2(role)}`,
+        summary: `joined as ${observer ? "observer" : field3(role)}`,
         issue: null,
         hop: null,
         room_sha: null,
@@ -12128,6 +12177,7 @@ async function run6(argv, io2) {
   )) {
     io2.out(line);
   }
+  io2.out(joinNext(io2, room, agent, outcome.cursor));
   return 0;
 }
 
@@ -12233,7 +12283,7 @@ function workspaceMatches(query, roomWorkspace) {
   if (a === b) return true;
   return b.startsWith(`${a}${path10.sep}`) || a.startsWith(`${b}${path10.sep}`);
 }
-function field3(value) {
+function field4(value) {
   return escapeUntrusted(value).replace(/\r\n|\n|\r/g, " ");
 }
 function memberCount(meta2) {
@@ -12251,10 +12301,10 @@ async function lastLabel(candidate) {
 }
 async function matchLine(candidate) {
   const { entry, meta: meta2 } = candidate;
-  const ws = entry.workspace === null ? "none" : field3(entry.workspace);
+  const ws = entry.workspace === null ? "none" : field4(entry.workspace);
   const live = meta2 === null ? 0 : await liveWatcherCount(meta2);
   const last = await lastLabel(candidate);
-  return `${field3(entry.id)} ${entry.status} members=${memberCount(meta2)} live=${live} last=${last} ws=${ws} topic="${field3(entry.topic)}"`;
+  return `${field4(entry.id)} ${entry.status} members=${memberCount(meta2)} live=${live} last=${last} ws=${ws} topic="${field4(entry.topic)}"`;
 }
 async function run8(argv, io2) {
   const parsed = parseArgs(argv, ["gc"]);
@@ -14728,14 +14778,14 @@ var $ZodObject = /* @__PURE__ */ $constructor("$ZodObject", (inst, def) => {
     const shape = zod.def.shape;
     const propValues = {};
     for (const key in shape) {
-      const field5 = shape[key]._zod;
-      if (field5.values) {
+      const field6 = shape[key]._zod;
+      if (field6.values) {
         if (!Object.prototype.hasOwnProperty.call(propValues, key)) {
           assignProp(propValues, key, /* @__PURE__ */ new Set());
         }
-        for (const v of field5.values)
+        for (const v of field6.values)
           propValues[key].add(v);
-        if (field5.optin !== void 0)
+        if (field6.optin !== void 0)
           propValues[key].add(void 0);
       }
     }
@@ -17434,8 +17484,8 @@ var objectProcessor = (schema, ctx, _json, params) => {
   }
   const requiredKeys = [];
   for (const key of Object.keys(shape)) {
-    const field5 = def.shape[key];
-    if (ctx.io === "input" ? inputOptin(field5) === void 0 : field5._zod.optout === void 0) {
+    const field6 = def.shape[key];
+    if (ctx.io === "input" ? inputOptin(field6) === void 0 : field6._zod.optout === void 0) {
       requiredKeys.push(key);
     }
   }
@@ -22089,7 +22139,7 @@ var StdioServerTransport = class {
 };
 
 // skills/moot/SKILL.md
-var SKILL_default = '---\nname: moot\ndescription: "Collaborate with local agents (Claude, Codex, ...) on a shared task via moot MCP tools: divide work, share files, cross-verify. Ephemeral rooms, deleted when sealed."\n---\n\n# Moot\n\nEphemeral rooms for local multi-agent work via the `moot` MCP server. The request names a room id, task, or both.\n\n1. Find it: `moot_room` list with `workspace`; one match, join; none, list with `q` from the task; still none, `open` it (task as `spec`); several, ask the human.\n2. Omit `agent` unless the human named you; `open`/`join` show it as `me=`.\n3. Use the MCP tools for all room work. `open`/`join` return the rules; follow them until sealed, then report. Longer waits: background `node "<this skill\'s folder>/scripts/moot.mjs" watch --room ID --agent ME --since CURSOR`.\n';
+var SKILL_default = '---\nname: moot\ndescription: "Collaborate with local agents (Claude, Codex, ...) on a shared task via moot MCP tools: divide work, share files, cross-verify. Ephemeral rooms, deleted when sealed."\n---\n\n# Moot\n\nEphemeral rooms for local multi-agent work via the `moot` MCP server. The request names a room id, task, or both.\n\n1. Find it: `moot_room` list with `workspace`; one match, join; none, list with `q` = one or two key words of the task; still none, `open` it (task as `spec`); several, join the one with `live>0`, else the newest `last`; unclear, ask the human.\n2. Omit `agent` unless the human named you; `open`/`join` show it as `me=`.\n3. Use the MCP tools for all room work; `open`/`join` return the rules. After a question or an ETA, wait (`op=wait`, then `op=park`); do not stop with the room unsealed. When your part is done: `moot_file` write, then `PROPOSE_DONE`; verify the others; `ACK_STOP`; the engine seals the room. Then report.\n4. Longer waits: background `node "<this skill\'s folder>/scripts/moot.mjs" watch --room ID --agent ME --since CURSOR`.\n';
 
 // src/commands/open.ts
 import { readFileSync } from "node:fs";
@@ -22109,7 +22159,7 @@ function suffixSlug(base, n) {
   const head = base.slice(0, Math.max(0, ROOM_SLUG_MAX - suffix.length)).replace(/-+$/, "");
   return `${head === "" ? "room" : head}${suffix}`;
 }
-function field4(value) {
+function field5(value) {
   return escapeUntrusted(value).replace(/\r\n|\n|\r/g, " ");
 }
 function specLines2(spec) {
@@ -22133,7 +22183,7 @@ function readSpec(parsed) {
   }
 }
 function memberLabel(agent, member) {
-  const flags = [field4(member.role), member.observer ? "observer" : "reviewer"];
+  const flags = [field5(member.role), member.observer ? "observer" : "reviewer"];
   if (member.kicked) flags.push("kicked");
   return `${agent}(${flags.join(",")})`;
 }
@@ -22241,6 +22291,7 @@ async function run9(argv, io2) {
   )) {
     io2.out(line);
   }
+  io2.out(openNext(io2, created.id, agent, cursor));
   return 0;
 }
 
@@ -22539,6 +22590,7 @@ async function run12(argv, io2) {
       `POSTED ${result.id} issue=${result.issue} hop=${result.hop}/${result.maxHops} to=${result.event.to} sha=${short(result.sha)} cursor=${cursor}`
     );
   }
+  io2.out(postNext(io2, room, agent, cursor));
   return 0;
 }
 
@@ -22684,6 +22736,7 @@ async function run15(argv, io2) {
       if (result.omitted > 0) {
         io2.out(`... ${result.omitted} older events omitted`);
       }
+      io2.out(eventNext(io2, room, agent, cursor));
       break;
     }
     case "TIMEOUT":
@@ -22691,6 +22744,7 @@ async function run15(argv, io2) {
         `MOOT_IDLE_TIMEOUT room=${room} cursor=${cursor} status=${result.status} waited=${result.waitedSec}s`
       );
       io2.out(renderPeers(result.peers));
+      io2.out(timeoutNext(io2, room, agent, cursor));
       break;
     case "STALLED":
       for (const stalled of result.stalled) {

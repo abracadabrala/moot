@@ -594,6 +594,7 @@ describe('file command', () => {
     const writeCursor = short(await streamTip(git));
     expect(write.lines).toEqual([
       `WROTE docs/plan.md ref=main commit=${short(commit)} cursor=${writeCursor}`,
+      `NEXT: when your part is done: moot signal --room ${room} --agent alice --type PROPOSE_DONE --room-sha SHA --summary ...`,
     ]);
 
     const again = collect();
@@ -614,6 +615,7 @@ describe('file command', () => {
     const unchangedCursor = short(await streamTip(git));
     expect(again.lines).toEqual([
       `UNCHANGED docs/plan.md ref=main commit=${short(commit)} cursor=${unchangedCursor}`,
+      `NEXT: when your part is done: moot signal --room ${room} --agent alice --type PROPOSE_DONE --room-sha SHA --summary ...`,
     ]);
 
     const blob = await git.hashObject('alpha\nbeta\n');
@@ -662,6 +664,7 @@ describe('file command', () => {
     const prCursor = short(await streamTip(git));
     expect(prWrite.lines).toEqual([
       `WROTE b.txt ref=pr/alice-plan commit=${short(prCommit)} cursor=${prCursor} (run \`moot file merge --pr plan\` to land it)`,
+      `NEXT: when your part is done: moot signal --room ${room} --agent alice --type PROPOSE_DONE --room-sha SHA --summary ...`,
     ]);
 
     const diff = collect();

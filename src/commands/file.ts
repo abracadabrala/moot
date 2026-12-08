@@ -18,6 +18,7 @@ import {
   readFile,
   writeFile,
 } from '../core/files';
+import { fileWriteNext } from '../core/hints';
 import { short } from '../core/ids';
 import { registryRequire } from '../core/registry';
 import { escapeUntrusted, newNonce, wrapUntrusted } from '../core/render';
@@ -157,6 +158,7 @@ async function runWrite(parsed: ParsedArgs, io: Io): Promise<number> {
   io.out(
     `${prefix} ${escapeUntrusted(filePath)} ref=${escapeUntrusted(result.ref)} commit=${short(result.commit)} cursor=${short(result.cursor)}${hint}`,
   );
+  io.out(fileWriteNext(io, room, agent));
   return 0;
 }
 

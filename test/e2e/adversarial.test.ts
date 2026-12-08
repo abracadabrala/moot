@@ -1441,7 +1441,9 @@ describe('idempotency and input caps', () => {
 
     const second = await moot(args);
     expect(second.code, second.stdout).toBe(0);
-    expect(second.stdout.trim()).toBe(`DUPLICATE msg_fixed0001 sha=${sha} cursor=${cursor}`);
+    expect(second.stdout.trim()).toBe(
+      `DUPLICATE msg_fixed0001 sha=${sha} cursor=${cursor}\nNEXT: wait for a reply: moot watch --room ${room} --agent alice --since ${cursor} --timeout 180`,
+    );
 
     const inspected = await moot(['inspect', room]);
     const occurrences = inspected.stdout

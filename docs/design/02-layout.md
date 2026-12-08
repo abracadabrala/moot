@@ -20,6 +20,7 @@ src/
     room.ts              meta.json, members, leases, watchers
     registry.ts          registry.json
     render.ts rules.ts   compact text output, untrusted wrapping, static rules cards
+    hints.ts             the NEXT-step line in the caller's dialect
     messages.ts          post / show / review, hop + ping-pong fuses, seen-set
     state.ts             control plane, signals, state machine
     gc.ts                purge, zombie GC, history log

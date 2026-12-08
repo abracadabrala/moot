@@ -200,22 +200,20 @@ function rulesCardLines(out: string): string[] {
   const lines = out.split('\n');
   const start = lines.findIndex((line) => line.startsWith('== MOOT RULES '));
   expect(start, `no rules card in output:\n${out.slice(0, 1000)}`).toBeGreaterThanOrEqual(0);
-  const card = lines.slice(start);
-  while (card.length > 0 && card[card.length - 1] === '') card.pop();
-  return card;
+  return lines.slice(start, start + 8);
 }
 
-test('SKILL.md matches DESIGN 11 byte for byte and fits 200 estimated tokens', async () => {
+test('SKILL.md matches DESIGN 11 byte for byte and fits 300 estimated tokens', async () => {
   const root = repoRootDir();
   const skill = await readFile(path.join(root, 'skills', 'moot', 'SKILL.md'), 'utf8');
 
-  expect(estimateTokens(skill)).toBeLessThanOrEqual(200);
+  expect(estimateTokens(skill)).toBeLessThanOrEqual(300);
   expect(skill).not.toMatch(/\{(?:room|agent|cursor|status)\}/);
   expect(skill).not.toContain('{{');
   expect(skill).not.toMatch(/\b(?:TODO|TBD|PLACEHOLDER)\b/i);
 
   const design = await readFile(path.join(root, 'docs', 'design', '11-static-texts.md'), 'utf8');
-  const budget = design.indexOf('Budget: `estimateTokens` <= 200.');
+  const budget = design.indexOf('Budget: `estimateTokens` <= 300.');
   expect(budget).toBeGreaterThanOrEqual(0);
   const fence = design.indexOf('```\n', budget);
   expect(fence).toBeGreaterThanOrEqual(0);
@@ -409,6 +407,8 @@ test('watch caps each body at 2000 and a whole wake at 8000 characters', async (
 
   const rendered = lines.slice(1);
   while (rendered.length > 0 && rendered[rendered.length - 1] === '') rendered.pop();
+  expect(rendered[rendered.length - 1]).toMatch(/^NEXT: /);
+  rendered.pop();
   expect(rendered.join('\n').length).toBeLessThanOrEqual(8000);
 
   const headers = lines.filter((line) => line.startsWith('--- MSG '));

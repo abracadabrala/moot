@@ -205,6 +205,9 @@ describe('open', () => {
     expect(result.lines).toContain(
       `== MOOT RULES room=${id} me=alice cursor=none status=ACTIVE ==`,
     );
+    expect(result.lines.at(-1)).toBe(
+      `NEXT: you are the only member: wait for a peer (moot watch --room ${id} --agent alice --since none --timeout 180); if none joins, tell the human.`,
+    );
 
     const entry = await registryRequire(id);
     expect(entry.name).toBe('Auth Refactor');
@@ -302,6 +305,9 @@ describe('join', () => {
     const cursor = result.lines[4].slice('CURSOR '.length);
     expect(result.lines).toContain(
       `== MOOT RULES room=${id} me=bob cursor=${cursor} status=ACTIVE ==`,
+    );
+    expect(result.lines.at(-1)).toBe(
+      `NEXT: answer what needs an answer, then wait (moot watch --room ${id} --agent bob --since ${cursor} --timeout 180).`,
     );
   });
 

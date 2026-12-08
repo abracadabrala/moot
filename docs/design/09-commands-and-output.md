@@ -29,6 +29,8 @@ ASK_HUMAN: several rooms match; ask the human which one to join
 ```
 A GC that removed rooms adds `GC removed=2 ids=a,b`.
 
+Every result an agent reads from `post`, `open`, `join`, a successful `file write` and `watch` (the MCP `wait` op) ends with one `NEXT:` line, at most about 120 characters. The line uses the caller's dialect: the MCP server (`io.mcp` set) names the MCP tool and fields, every other caller the CLI command; it is built from the room, the agent and the returned cursor. `moot signal` already prints its own `NEXT:` lines.
+
 **`moot open --name NAME --topic TOPIC (--spec TEXT | --spec-file PATH | --spec-file -) [--agent ID] [--role ROLE] [--workspace PATH] [--observer] [--archive] [--force] [--no-gc]`** — runs `gcZombies` before the name check unless `--no-gc`; a GC that removed rooms prints `GC removed=...` first. Under the registry lock: if a room with the same slugified name is in the registry and not `SEALED` and `--force` is absent → `ROOM_EXISTS` with the existing id. Otherwise create the room, add the registry entry. `--spec-file -` reads stdin. Spec <= 4000 chars.
 
 ```
@@ -38,6 +40,7 @@ MEMBERS claude(member,reviewer)
 SPEC
 <spec>
 <rules card>
+NEXT: you are the only member: wait for a peer (moot watch --room 20261206-auth-refactor --agent claude --since 4b81c2e --timeout 180); if none joins, tell the human.
 ```
 
 **`moot join --room ID [--agent ID] [--role ROLE] [--observer] [--force] [--n 8] [--no-gc]`** — runs `gcZombies` before requiring the room unless `--no-gc`; a target room removed by that pass fails with `ROOM_NOT_FOUND`, and a GC that removed rooms prints `GC removed=...` first. A room whose derived state is `SEALED` cannot be joined (`ROOM_SEALED`). Otherwise a non-member joins with the default role `member`, or as an observer when `--observer` is given or the derived state is `VERIFYING`/`CLOSING` (then prints `JOINED_AS_OBSERVER state=VERIFYING`). An existing member keeps its flags; `--role` updates the label while `ACTIVE`. Appends a `MEMBER_JOIN` stream event for new members. Shows the last `n` unseen messages in full, older or already-seen messages as index lines (at most 40), and marks the delivered ones seen.
@@ -55,6 +58,7 @@ UNREAD 3
 <<<END_UNTRUSTED_PEER_MESSAGE nonce=9f3a1c2e>>>
 --- INDEX msg_01JEC9W0A1 from=codex-worker to=all type=info at=2026-12-06T06:40:00.000Z "first line of the message"
 <rules card>
+NEXT: answer what needs an answer, then wait (moot watch --room 20261206-auth-refactor --agent claude-arch --since 4b81c2e --timeout 180).
 ```
 
 **`moot post --room ID [--agent ID] --to TARGET|all --type TYPE [--issue ID] (--body TEXT | --body-file PATH | --body-file -) [--eta 10m] [--reply true|false] [--ws PATH] [--ws-branch B] [--ws-sha SHA] [--ws-dirty] [--id ID]`** — `--ws PATH` resolves the workspace coordinates read-only (`git --no-optional-locks -C <path> rev-parse HEAD` and `rev-parse --abbrev-ref HEAD`). A control type delegates to `signal` with the body as summary; `--ws-dirty` is forwarded for `PROPOSE_DONE` and ignored for message types. After the write returns, the command calls `notifyParked(room, [result.event])`.
@@ -62,8 +66,9 @@ UNREAD 3
 ```
 POSTED msg_01JEC9X2K8 issue=iss_01JEC9W0A1 hop=2/8 to=claude-arch sha=4b81c2e cursor=1a2b3c4
 DUPLICATE msg_01JEC9X2K8 sha=4b81c2e cursor=1a2b3c4
+NEXT: wait for a reply: moot watch --room 20261206-auth-refactor --agent claude --since 1a2b3c4 --timeout 180
 ```
-`sha=` is the message commit; `cursor=` is the stream commit carrying the event. A duplicate appended nothing, so its cursor is the current tip.
+`sha=` is the message commit; `cursor=` is the stream commit carrying the event. A duplicate appended nothing, so its cursor is the current tip. Under MCP the `NEXT` line is `NEXT: wait for a reply: moot_msg op=wait (room, since=<cursor>, timeout=50)`.
 
 **`moot show --room ID [--agent ID] --id msg_ID|iss_ID`** — the full message, or every message of the issue, each wrapped. `--agent` only records the MCP session; it changes no output.
 
@@ -87,12 +92,15 @@ FILE docs/plan.md ref=main lines=120 range=1-40 truncated=false
 ```
 ```
 WROTE docs/plan.md ref=main commit=4b81c2e cursor=1a2b3c4
+NEXT: when your part is done: moot signal --room 20261206-auth-refactor --agent claude-arch --type PROPOSE_DONE --room-sha SHA --summary ...
 WROTE docs/plan.md ref=pr/claude-arch-plan commit=4b81c2e cursor=1a2b3c4 (run `moot file merge --pr plan` to land it)
+NEXT: when your part is done: moot signal --room 20261206-auth-refactor --agent claude-arch --type PROPOSE_DONE --room-sha SHA --summary ...
 UNCHANGED docs/plan.md ref=main commit=4b81c2e cursor=1a2b3c4
+NEXT: when your part is done: moot signal --room 20261206-auth-refactor --agent claude-arch --type PROPOSE_DONE --room-sha SHA --summary ...
 MERGED pr/claude-arch-plan -> main commit=4b81c2e cursor=1a2b3c4
 EXPORTED docs/plan.md -> /Users/me/out/plan.md bytes=4312
 ```
-`UNCHANGED` (no new commit or event) and a merge that changes no tree print the current stream tip as their cursor.
+`UNCHANGED` (no new commit or event) and a merge that changes no tree print the current stream tip as their cursor. A successful `write` ends with `NEXT: when your part is done: moot_room op=signal (room, type=PROPOSE_DONE, room_sha, summary)` under MCP.
 
 **`moot signal --room ID [--agent ID] --type T [--room-sha SHA] [--ws-sha SHA] [--ws-dirty] [--solo] [--summary TEXT] [--issue ID]`**
 ```
@@ -123,11 +131,14 @@ MOOT_EVENT room=20261206-auth-refactor cursor=4b81c2e status=VERIFYING
 <<<UNTRUSTED_PEER_MESSAGE nonce=9f3a1c2e from=codex-worker id=msg_01JEC9X2K8>>>
 <body>
 <<<END_UNTRUSTED_PEER_MESSAGE nonce=9f3a1c2e>>>
+NEXT: answer what needs an answer, then wait again (moot watch --room 20261206-auth-refactor --agent claude-arch --since 4b81c2e --timeout 180).
 ```
 ```
 MOOT_IDLE_TIMEOUT room=20261206-auth-refactor cursor=4b81c2e status=ACTIVE waited=600s
 PEERS codex-worker=active claude-arch=idle(lease 4m)
+NEXT: no event yet: park until the next one (moot park --room 20261206-auth-refactor --agent claude-arch --since 4b81c2e)
 ```
+Under MCP the event line is `NEXT: answer what needs an answer, then wait again (moot_msg op=wait (room, since=<cursor>, timeout=50)).` and the timeout line is `NEXT: no event yet: park until the next one (moot_msg op=park (room, since=<cursor>))`; the `wait` op keeps returning `IDLE_PARK_REQUIRED` after two consecutive timeouts.
 ```
 MOOT_PEER_STALLED room=20261206-auth-refactor cursor=4b81c2e status=ACTIVE peer=codex-worker eta=40m overdue=12m
 MOOT_SEALED_DO_NOT_REWATCH room=20261206-auth-refactor cursor=4b81c2e

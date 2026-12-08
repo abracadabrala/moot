@@ -11,6 +11,7 @@ import {
 } from '../args';
 import { MootError } from '../core/errors';
 import { Git } from '../core/git';
+import { postNext } from '../core/hints';
 import { parseEta, short } from '../core/ids';
 import { CONTROL_TYPES, postMessage } from '../core/messages';
 import { notifyParked } from '../core/notify';
@@ -244,5 +245,6 @@ export async function run(argv: string[], io: Io): Promise<number> {
       } sha=${short(result.sha)} cursor=${cursor}`,
     );
   }
+  io.out(postNext(io, room, agent, cursor));
   return 0;
 }

@@ -443,10 +443,11 @@ function expectRulesAtEnd(
   status: string,
 ): void {
   const lines = output.replace(/\n+$/, '').split('\n');
-  expect(lines.slice(-8)).toEqual([
+  expect(lines.slice(-9, -1)).toEqual([
     `== MOOT RULES room=${room} me=${agent} cursor=${cursor} status=${status} ==`,
     ...rulesBody(room, agent, cursor),
   ]);
+  expect(lines[lines.length - 1]).toMatch(/^NEXT: /);
   expect(output).not.toMatch(/\bmoot (?:post|watch|signal) /);
   expect(output).not.toContain('{engine}');
 }
@@ -1157,6 +1158,9 @@ describe('mcp over stdio', () => {
     expect(woke).toContain('status=ACTIVE');
     expect(woke).toContain('ping from alice');
     expect(woke).toContain('UNTRUSTED_PEER_MESSAGE');
+    expect(woke).toContain(
+      `NEXT: answer what needs an answer, then wait again (moot_msg op=wait (room, since=${matchOrThrow(/cursor=([0-9a-f]{7})/, woke)}, timeout=50)).`,
+    );
 
     const first = expectOk(
       await client.call('moot_msg', { op: 'wait', room, agent: 'bob', timeout: 1 }),
@@ -1164,6 +1168,9 @@ describe('mcp over stdio', () => {
     expect(first).toContain(`MOOT_IDLE_TIMEOUT room=${room}`);
     expect(first).toContain('waited=1s');
     expect(first).toContain('PEERS ');
+    expect(first).toContain(
+      `NEXT: no event yet: park until the next one (moot_msg op=park (room, since=${matchOrThrow(/^MOOT_IDLE_TIMEOUT room=\S+ cursor=(\S+) /m, first)}))`,
+    );
 
     const second = expectOk(
       await client.call('moot_msg', { op: 'wait', room, agent: 'bob', timeout: 1 }),

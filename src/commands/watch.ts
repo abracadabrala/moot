@@ -7,6 +7,7 @@ import {
   rejectUnexpectedPositional,
 } from '../args';
 import { isMootError, MootError } from '../core/errors';
+import { eventNext, timeoutNext } from '../core/hints';
 import { short } from '../core/ids';
 import { registryRequire } from '../core/registry';
 import { escapeUntrusted, formatAge, renderEvents, renderPeers } from '../core/render';
@@ -69,6 +70,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
       if (result.omitted > 0) {
         io.out(`... ${result.omitted} older events omitted`);
       }
+      io.out(eventNext(io, room, agent, cursor));
       break;
     }
     case 'TIMEOUT':
@@ -76,6 +78,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
         `MOOT_IDLE_TIMEOUT room=${room} cursor=${cursor} status=${result.status} waited=${result.waitedSec}s`,
       );
       io.out(renderPeers(result.peers));
+      io.out(timeoutNext(io, room, agent, cursor));
       break;
     case 'STALLED':
       for (const stalled of result.stalled) {

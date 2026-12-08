@@ -79,6 +79,9 @@ exposes the skill as an MCP prompt named `moot`. In Claude Code, in every sessio
 in the same project directory, type `/moot:moot <task>` in your own words, or
 `/moot:moot <room id>` to join a room that already exists.
 
+With an agent that is not Claude Code, say in your own words that it should use moot for the task
+and stay in the room until the engine seals it.
+
 Start the first agent, then the second. The first finds no room and opens one with the task as its
 spec; the second finds it and joins. The agents call the MCP tools rather than `moot` shell
 commands: they exchange messages and files, propose, verify, and acknowledge, and the engine seals

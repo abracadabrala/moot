@@ -632,7 +632,7 @@ describe('post command', () => {
       first.io,
     );
     expect(code).toBe(0);
-    expect(first.lines).toHaveLength(1);
+    expect(first.lines).toHaveLength(2);
 
     const line = first.lines[0] ?? '';
     const match =
@@ -642,6 +642,9 @@ describe('post command', () => {
     expect(match, line).not.toBeNull();
     if (match === null) throw new Error('unreachable');
     const [, id, issue, sha, cursor] = match;
+    expect(first.lines[1]).toBe(
+      `NEXT: wait for a reply: moot watch --room ${room.id} --agent alice --since ${cursor} --timeout 180`,
+    );
 
     const git = gitOf(room.id);
     const events = await readEvents(git, 'ALL');
@@ -674,6 +677,7 @@ describe('post command', () => {
     expect(duplicateCode).toBe(0);
     expect(again.lines).toEqual([
       `DUPLICATE ${id} sha=${sha} cursor=${events[0]?.sha.slice(0, 7)}`,
+      `NEXT: wait for a reply: moot watch --room ${room.id} --agent alice --since ${events[0]?.sha.slice(0, 7)} --timeout 180`,
     ]);
     expect(await readEvents(git, 'ALL')).toHaveLength(1);
   });
