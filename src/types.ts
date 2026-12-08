@@ -33,6 +33,7 @@ export interface RoomMeta {
   created_at: string;
   updated_at: string;
   sealed_at: string | null;
+  dormant_at: string | null; // ISO time the room went dormant; null while awake
   members: Record<string, Member>;
   watchers: Watcher[];
   parked: Parked[]; // agents waiting for a writer-side OS notification; no process
@@ -101,7 +102,7 @@ export interface Io {
   /**
    * Set by the MCP server to its own pid. Every command that resolves a room
    * and an agent records it as that agent's session; when the server process
-   * exits, GC can collect a room whose members all have ended sessions.
+   * exits, GC can mark a room whose members all have ended sessions dormant.
    */
   sessionPid?: number;
 }

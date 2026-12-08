@@ -152,6 +152,14 @@ export async function run(argv: string[], io: Io): Promise<number> {
       throw new MootError('ROOM_SEALED', `room ${room} is sealed`);
     }
 
+    // join is the only way into a dormant room whose session rule emptied the
+    // member list; it adds the joiner below and wakes the room here.
+    let changed = false;
+    if (meta.dormant_at !== null) {
+      meta.dormant_at = null;
+      changed = true;
+    }
+
     const existing = isMember(meta, agent);
     const observer = existing
       ? meta.members[agent].observer
@@ -160,7 +168,6 @@ export async function run(argv: string[], io: Io): Promise<number> {
       roleOpt ?? (existing ? meta.members[agent].role : observer ? 'observer' : 'member');
 
     let joined = false;
-    let changed = false;
     if (!existing) {
       addMember(meta, agent, role, observer);
       joined = true;

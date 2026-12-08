@@ -257,6 +257,7 @@ describe('mcp server', () => {
     expect(first[2]?.inputSchema.properties.ref?.description).toBe('main or pr/<agent>-<slug>.');
 
     expect(first[0]?.inputSchema.properties.observer?.type).toBe('boolean');
+    expect(first[0]?.inputSchema.properties.dormant?.type).toBe('boolean');
     expect(first[0]?.inputSchema.properties.ws_dirty?.type).toBe('boolean');
     expect(first[0]?.inputSchema.properties.solo?.type).toBe('boolean');
     expect(first[1]?.inputSchema.properties.reply?.type).toBe('boolean');

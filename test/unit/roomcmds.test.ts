@@ -574,10 +574,10 @@ describe('list', () => {
     expect(result.lines[0]).toBe('ROOMS 2');
     expect(result.lines[1]).toBe('AMBIGUOUS');
     expect(result.lines).toContain(
-      `- ${parent} ACTIVE members=1 live=0 last=now ws=/work/proj topic="auth topic"`,
+      `- ${parent} ACTIVE members=1 live=0 last=now dormant=no ws=/work/proj topic="auth topic"`,
     );
     expect(result.lines).toContain(
-      `- ${child} ACTIVE members=1 live=0 last=now ws=/work/proj/sub topic="auth topic"`,
+      `- ${child} ACTIVE members=1 live=0 last=now dormant=no ws=/work/proj/sub topic="auth topic"`,
     );
     expect(result.lines.some((line) => line.includes(other))).toBe(false);
     expect(result.lines.some((line) => line.includes(loose))).toBe(false);
@@ -588,7 +588,7 @@ describe('list', () => {
     const result = await call(listRun, ['--workspace', '/work/proj/src/deeper', '--no-gc']);
     expect(result.lines[0]).toBe('ROOMS 1');
     expect(result.lines[1]).toBe(
-      `MATCH ${id} ACTIVE members=1 live=0 last=now ws=/work/proj topic="auth topic"`,
+      `MATCH ${id} ACTIVE members=1 live=0 last=now dormant=no ws=/work/proj topic="auth topic"`,
     );
   });
 
@@ -600,10 +600,10 @@ describe('list', () => {
     const result = await call(listRun, ['--q', 'auth', '--no-gc']);
     expect(result.lines[0]).toBe('ROOMS 2');
     expect(result.lines).toContain(
-      `- ${byTopic} ACTIVE members=1 live=0 last=now ws=none topic="Auth tokens"`,
+      `- ${byTopic} ACTIVE members=1 live=0 last=now dormant=no ws=none topic="Auth tokens"`,
     );
     expect(result.lines).toContain(
-      `- ${bySpec} ACTIVE members=1 live=0 last=now ws=none topic="random"`,
+      `- ${bySpec} ACTIVE members=1 live=0 last=now dormant=no ws=none topic="random"`,
     );
     expect(result.lines.some((line) => line.includes(noMatch))).toBe(false);
   });
@@ -624,7 +624,7 @@ describe('list', () => {
     ]);
     expect(result.lines).toEqual([
       'ROOMS 1',
-      `MATCH ${match} ACTIVE members=1 live=0 last=now ws=/work/proj topic="auth topic"`,
+      `MATCH ${match} ACTIVE members=1 live=0 last=now dormant=no ws=/work/proj topic="auth topic"`,
       `JOIN: moot join --room ${match} --agent claude`,
     ]);
   });

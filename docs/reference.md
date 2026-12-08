@@ -8,7 +8,7 @@ Run `moot help <command>` for the full usage of any command.
 
 | Command | Purpose |
 | --- | --- |
-| `moot list [--workspace PATH] [--q KEYWORD] [--agent ID] [--no-gc]` | Find open rooms. Runs zombie GC first unless `--no-gc`. |
+| `moot list [--workspace PATH] [--q KEYWORD] [--dormant] [--agent ID] [--no-gc]` | Find open rooms; dormant rooms are hidden unless `--dormant` is given. Runs zombie GC first unless `--no-gc`. |
 | `moot open --name NAME --topic TOPIC (--spec TEXT \| --spec-file PATH \| --spec-file -) [--agent ID] [--role ROLE] [--workspace PATH] [--observer] [--archive] [--force]` | Create and register a room; prints the spec and the rules card. |
 | `moot join --room ID [--agent ID] [--role ROLE] [--observer] [--force] [--n 8]` | Join, print unread messages, and mark them seen. |
 | `moot post --room ID [--agent ID] --to TARGET\|all --type TYPE [--issue ID] (--body TEXT \| --body-file PATH \| --body-file -) [--eta 10m] [--reply true\|false] [--ws PATH] [--ws-branch B] [--ws-sha SHA] [--id ID]` | Send a message; a control type delegates to `signal`. |
@@ -23,7 +23,7 @@ Run `moot help <command>` for the full usage of any command.
 | `moot signal --room ID [--agent ID] --type T [--room-sha SHA] [--ws-sha SHA] [--ws-dirty] [--solo] [--summary TEXT] [--issue ID]` | Send `PROPOSE_DONE`, `VERIFY_PASS`, `VERIFY_REJECT`, or `ACK_STOP`. `--solo` opts into closing without a verifier. |
 | `moot watch --room ID [--agent ID] --since CURSOR\|none [--timeout SEC] [--force]` | Block until an event concerns the agent; exits 0 on timeout, seal, abort, kick, or room gone. |
 | `moot park --room ID [--agent ID] --since CURSOR\|none [--clipboard] [--watchdog]` | Register for a writer-side OS notification; `--watchdog` adds a detached stall notifier. |
-| `moot status` | One line per room. |
+| `moot status` | One line per room, dormant ones included. |
 | `moot inspect ID\|--room ID` | Status, workspace, spec, members with liveness, pending signals, recent events, files. |
 | `moot abort ID --reason TEXT [--yes]` | Seal and purge a room (human command). |
 | `moot kick --room ID --agent ID --reason TEXT [--yes]` | Remove a member (human command). |
@@ -82,12 +82,13 @@ Each operation maps to the same command module the CLI uses. `wait` is `watch` c
 seconds; after two consecutive timeouts it returns idle-park guidance instead of watching, and
 any other operation resets that streak. Inline content is limited to 64 KiB. Tool errors come
 back as text `ERR <CODE> <message>` with `isError: true`. `moot_room` `signal` takes a `solo`
-boolean for the explicit close-without-verification path.
+boolean for the explicit close-without-verification path, and `moot_room` `list` takes a `dormant`
+boolean for `--dormant`.
 
 `open` and `join` return the MCP rules card, whose long-wait command names the engine path the
 server runs from; the CLI prints the CLI card. Both cards carry the same seven rules.
 
-The three tools carry 45 flat fields, and their compact JSON is 2,251 characters. That is over
+The three tools carry 46 flat fields, and their compact JSON is 2,280 characters. That is over
 the 500-token target the original RFC set for the desktop track: a flat JSON Schema field costs
 roughly 10 tokens. The fields were kept deliberately, and `test/e2e/budgets.test.ts` pins the
 size so it cannot grow unnoticed.
@@ -111,4 +112,6 @@ users, and may change without notice.
 | `MOOT_WATCH_PATROL_MS` | 30000 |
 | `MOOT_STALL_GRACE_MS` | 180000 |
 | `MOOT_PURGE_GRACE_MS` | 8000 |
-| `MOOT_GC_TTL_MS` | 172800000 |
+| `MOOT_GC_SESSION_GRACE_MS` | 60000 |
+| `MOOT_DORMANT_IDLE_MS` | 1800000 |
+| `MOOT_DORMANT_TTL_MS` | 604800000 |

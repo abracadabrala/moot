@@ -117,6 +117,7 @@ export async function loadMeta(id: string): Promise<RoomMeta> {
   // Tolerate a meta.json written before these fields existed; nothing else is repaired.
   if (!Array.isArray(meta.watchers)) meta.watchers = [];
   if (!Array.isArray(meta.parked)) meta.parked = [];
+  if (typeof meta.dormant_at !== 'string') meta.dormant_at = null;
   return meta;
 }
 
@@ -179,6 +180,7 @@ export async function createRoom(input: {
       created_at: now,
       updated_at: now,
       sealed_at: null,
+      dormant_at: null,
       members: {},
       watchers: [],
       parked: [],
@@ -235,30 +237,58 @@ function sessionPids(raw: string): number[] {
  * Records `pid` as a session of `agent` in `<room>/leases/<agent>.session`.
  * The file is a GC hint: the write is atomic and best effort, so a failure
  * never fails the room operation that recorded it. At most the 16 most recent
- * pids are kept.
+ * pids are kept. The same call wakes a dormant room; because every MCP room
+ * operation records a session, any activity by a member wakes it.
  */
 export async function recordSession(id: string, agent: string, pid: number): Promise<void> {
   assertRoomId(id);
   assertAgentId(agent);
   if (!Number.isInteger(pid) || pid <= 0) return;
+
   try {
     const file = sessionPath(id, agent);
     const pids = sessionPids(await readFile(file, 'utf8').catch(() => ''));
-    if (pids.includes(pid)) return;
-    pids.push(pid);
-    const tmp = path.join(
-      path.dirname(file),
-      `.${path.basename(file)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`,
-    );
-    try {
-      await writeFile(tmp, `${pids.slice(-SESSION_PID_LIMIT).join('\n')}\n`, 'utf8');
-      await rename(tmp, file);
-    } catch (err) {
-      await rm(tmp, { force: true });
-      throw err;
+    if (!pids.includes(pid)) {
+      pids.push(pid);
+      const tmp = path.join(
+        path.dirname(file),
+        `.${path.basename(file)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`,
+      );
+      try {
+        await writeFile(tmp, `${pids.slice(-SESSION_PID_LIMIT).join('\n')}\n`, 'utf8');
+        await rename(tmp, file);
+      } catch (err) {
+        await rm(tmp, { force: true });
+        throw err;
+      }
     }
   } catch {
-    // The session file only decides when GC may collect the room.
+    // The session file only decides when GC may mark the room dormant.
+  }
+
+  await wakeRoom(id);
+}
+
+/**
+ * Clearing `dormant_at` is best effort and always runs under the room lock,
+ * so it never races a GC pass that is marking the room dormant. A missing
+ * room is not an error: the caller's operation reports that itself.
+ */
+async function wakeRoom(id: string): Promise<void> {
+  try {
+    await withRoomLock(id, async () => {
+      let meta: RoomMeta;
+      try {
+        meta = await loadMeta(id);
+      } catch {
+        return;
+      }
+      if (meta.dormant_at === null) return;
+      meta.dormant_at = null;
+      await saveMeta(meta);
+    });
+  } catch {
+    // Waking is part of the session hint, never a reason to fail an operation.
   }
 }
 

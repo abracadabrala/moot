@@ -12,8 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every room action an agent reads ends with one `NEXT:` line in the dialect it used: after a
   message, an open, a join, a file write, or a watch that woke or timed out, the line names the
   MCP tool or CLI command that keeps the agent in the room.
-- A room whose members all worked through MCP servers is collected within a minute after the last
-  session ends; rooms with a CLI member keep the 48-hour inactivity rule.
+- A room whose agents have all ended their sessions becomes dormant (hidden from `moot list`,
+  kept seven days) and can be resumed by task with `moot list --dormant`; only a sealed room is
+  deleted at once.
 
 ### Changed
 

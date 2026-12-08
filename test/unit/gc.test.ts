@@ -1,10 +1,12 @@
 import { type ChildProcess, spawn } from 'node:child_process';
-import { mkdir, readFile, utimes } from 'node:fs/promises';
+import { mkdir, readdir, readFile, utimes } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { run as joinRun } from '../../src/commands/join';
+import { run as listRun } from '../../src/commands/list';
 import { appendHistory, finalizePurge, gcZombies } from '../../src/core/gc';
 import { withRoomLock } from '../../src/core/lock';
-import { historyPath, roomsDir, sessionPath } from '../../src/core/paths';
+import { historyPath, roomDir, roomsDir, sessionPath } from '../../src/core/paths';
 import { readRegistry, registryAdd } from '../../src/core/registry';
 import {
   addMember,
@@ -15,9 +17,11 @@ import {
   registerWatcher,
   roomExists,
   saveMeta,
+  setParked,
+  touchLease,
 } from '../../src/core/room';
 import { abortRoom, signal } from '../../src/core/state';
-import type { RoomMeta } from '../../src/types';
+import type { Io, RoomMeta } from '../../src/types';
 import { sleep, useTempHome, waitFor } from '../helpers';
 
 const OLD = new Date(Date.now() - 120_000).toISOString();
@@ -74,14 +78,41 @@ async function deadPid(): Promise<number> {
 }
 
 async function withSessionGrace<T>(ms: string, fn: () => Promise<T>): Promise<T> {
-  const previous = process.env.MOOT_GC_SESSION_GRACE_MS;
-  process.env.MOOT_GC_SESSION_GRACE_MS = ms;
+  return withEnv({ MOOT_GC_SESSION_GRACE_MS: ms }, fn);
+}
+
+async function withEnv<T>(values: Record<string, string>, fn: () => Promise<T>): Promise<T> {
+  const saved = new Map<string, string | undefined>();
+  for (const [key, value] of Object.entries(values)) {
+    saved.set(key, process.env[key]);
+    process.env[key] = value;
+  }
   try {
     return await fn();
   } finally {
-    if (previous === undefined) delete process.env.MOOT_GC_SESSION_GRACE_MS;
-    else process.env.MOOT_GC_SESSION_GRACE_MS = previous;
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
+}
+
+/** Moves every lease and session file of a room into the past. */
+async function ageLeases(room: string, when: Date): Promise<void> {
+  const dir = path.join(roomDir(room), 'leases');
+  for (const entry of await readdir(dir)) {
+    await utimes(path.join(dir, entry), when, when);
+  }
+}
+
+async function commandLines(
+  run: (argv: string[], io: Io) => Promise<number>,
+  argv: string[],
+): Promise<string[]> {
+  const lines: string[] = [];
+  const code = await run(argv, { out: (line: string) => lines.push(line) });
+  expect(code).toBe(0);
+  return lines;
 }
 
 async function addBob(meta: RoomMeta): Promise<RoomMeta> {
@@ -194,7 +225,7 @@ describe('finalizePurge', () => {
 });
 
 describe('gcZombies', () => {
-  it('collects an orphan directory, a stale room and a dangling entry, never a live room', async () => {
+  it('collects orphans and dangling entries, marks a stale room dormant, never a live room', async () => {
     const orphan = '20260101-orphan';
     await mkdir(path.join(roomsDir(), orphan), { recursive: true });
     const old = new Date(Date.now() - 120_000);
@@ -214,6 +245,7 @@ describe('gcZombies', () => {
     const stale = await makeRoom('Stale');
     await register(stale);
     await setUpdated(stale, OLD);
+    await ageLeases(stale.id, old);
 
     const live = await makeRoom('Live');
     await register(live);
@@ -226,19 +258,25 @@ describe('gcZombies', () => {
       lstart: 'Sun Dec  6 00:00:00 2026',
     });
     await setUpdated(live, OLD);
+    await ageLeases(live.id, old);
 
-    const removed = await gcZombies({ ttlMs: 1000 });
-    expect(removed).toEqual([ghost, orphan, stale.id].sort());
+    const removed = await withEnv({ MOOT_DORMANT_IDLE_MS: '1000' }, () => gcZombies());
+    expect(removed).toEqual([ghost, orphan].sort());
     expect(await roomExists(orphan)).toBe(false);
-    expect(await roomExists(stale.id)).toBe(false);
+    expect(await roomExists(stale.id)).toBe(true);
+    expect((await loadMeta(stale.id)).dormant_at).not.toBeNull();
     expect(await roomExists(live.id)).toBe(true);
-    expect((await readRegistry()).rooms.map((room) => room.id)).toEqual([live.id]);
+    expect((await loadMeta(live.id)).dormant_at).toBeNull();
+    expect((await readRegistry()).rooms.map((room) => room.id).sort()).toEqual(
+      [live.id, stale.id].sort(),
+    );
   });
 
-  it('re-checks the watcher registry under the room lock before a TTL purge', async () => {
+  it('re-checks the watcher registry under the room lock before marking a room dormant', async () => {
     const meta = await makeRoom('Recheck');
     await register(meta);
     await setUpdated(meta, OLD);
+    await ageLeases(meta.id, new Date(Date.now() - 120_000));
 
     let release: () => void = () => {};
     const released = new Promise<void>((resolve) => {
@@ -253,7 +291,7 @@ describe('gcZombies', () => {
       acquired();
       await released;
       // This watcher registers after gcZombies' first look but before its
-      // purge takes the lock; the re-check under the lock must see it.
+      // dormancy takes the lock; the re-check under the lock must see it.
       const fresh = await loadMeta(meta.id);
       fresh.watchers.push({
         pid: process.pid,
@@ -266,7 +304,7 @@ describe('gcZombies', () => {
     });
 
     await locked;
-    const collecting = gcZombies({ ttlMs: 1000 });
+    const collecting = withEnv({ MOOT_DORMANT_IDLE_MS: '1000' }, () => gcZombies());
     // Give the collector time to pass its lock-free first look and queue on
     // the room lock the holder above is still holding.
     await sleep(500);
@@ -275,6 +313,7 @@ describe('gcZombies', () => {
 
     expect(await collecting).toEqual([]);
     expect(await roomExists(meta.id)).toBe(true);
+    expect((await loadMeta(meta.id)).dormant_at).toBeNull();
     expect((await readRegistry()).rooms.map((room) => room.id)).toEqual([meta.id]);
   });
 
@@ -303,47 +342,145 @@ describe('gcZombies sessions', () => {
     const meta = await makeRoom('Session Live');
     await register(meta);
     await setUpdated(meta, OLD);
+    await ageLeases(meta.id, new Date(Date.now() - 120_000));
     await recordSession(meta.id, 'alice', process.pid);
 
-    const removed = await withSessionGrace('0', () => gcZombies({ ttlMs: 1 }));
+    const removed = await withEnv(
+      { MOOT_GC_SESSION_GRACE_MS: '0', MOOT_DORMANT_IDLE_MS: '0' },
+      () => gcZombies(),
+    );
     expect(removed).toEqual([]);
     expect(await roomExists(meta.id)).toBe(true);
+    expect((await loadMeta(meta.id)).dormant_at).toBeNull();
   });
 
-  it('collects a room once every session pid is dead and the grace has passed', async () => {
+  it('marks a room dormant once every session pid is dead and the grace has passed', async () => {
     const meta = await makeRoom('Session Dead');
     await register(meta);
     await setUpdated(meta, OLD);
     await recordSession(meta.id, 'alice', await deadPid());
+    await registerWatcher(meta.id, {
+      pid: await deadPid(),
+      agent: 'alice',
+      kind: 'watch',
+      started_at: OLD,
+      lstart: '',
+    });
+    await setParked(meta.id, {
+      agent: 'alice',
+      since: null,
+      at: new Date().toISOString(),
+      clipboard: false,
+    });
 
-    // A one-day TTL proves the session rule, not the inactivity rule, collected it.
-    const removed = await withSessionGrace('0', () => gcZombies({ ttlMs: 86_400_000 }));
-    expect(removed).toEqual([meta.id]);
-    expect(await roomExists(meta.id)).toBe(false);
-    expect((await readRegistry()).rooms).toEqual([]);
-  });
-
-  it('leaves a room with a member without a session file on the inactivity rule', async () => {
-    const meta = await makeRoom('Session Missing');
-    await register(await addBob(meta));
-    await setUpdated(meta, OLD);
-    await recordSession(meta.id, 'alice', await deadPid());
-
-    const removed = await withSessionGrace('0', () => gcZombies({ ttlMs: 86_400_000 }));
+    const removed = await withSessionGrace('0', () => gcZombies());
     expect(removed).toEqual([]);
     expect(await roomExists(meta.id)).toBe(true);
+    const dormant = await loadMeta(meta.id);
+    expect(dormant.dormant_at).not.toBeNull();
+    expect(dormant.members).toEqual({});
+    expect(dormant.watchers).toEqual([]);
+    expect(dormant.parked).toEqual([]);
+    expect((await readRegistry()).rooms.map((room) => room.id)).toEqual([meta.id]);
+  });
+
+  it('hides the dormant room from list and shows it with dormant=yes under --dormant', async () => {
+    const meta = await makeRoom('Session Hidden');
+    await register(meta);
+    await setUpdated(meta, OLD);
+    await recordSession(meta.id, 'alice', await deadPid());
+    await withSessionGrace('0', () => gcZombies());
+
+    const hidden = await commandLines(listRun, ['--no-gc']);
+    expect(hidden).toEqual(['ROOMS 0', 'NO_ROOMS', 'HINT: moot open --help']);
+
+    const shown = await commandLines(listRun, ['--no-gc', '--dormant']);
+    expect(shown[0]).toBe('ROOMS 1');
+    expect(shown[1]).toMatch(
+      new RegExp(
+        `^MATCH ${meta.id} ACTIVE members=0 live=0 last=\\S+ dormant=yes ws=none topic="auth topic"$`,
+      ),
+    );
+  });
+
+  it('leaves members in place on the idle rule, which cannot know who is gone', async () => {
+    const meta = await addBob(await makeRoom('Session Missing'));
+    await register(meta);
+    await setUpdated(meta, OLD);
+    await ageLeases(meta.id, new Date(Date.now() - 120_000));
+
+    const removed = await withEnv({ MOOT_DORMANT_IDLE_MS: '1000' }, () => gcZombies());
+    expect(removed).toEqual([]);
+    expect(await roomExists(meta.id)).toBe(true);
+    const dormant = await loadMeta(meta.id);
+    expect(dormant.dormant_at).not.toBeNull();
+    expect(Object.keys(dormant.members).sort()).toEqual(['alice', 'bob']);
+  });
+
+  it('keeps a room with a member without a session file awake while activity is recent', async () => {
+    const meta = await addBob(await makeRoom('Session Recent'));
+    await register(meta);
+    await setUpdated(meta, OLD);
+    await ageLeases(meta.id, new Date(Date.now() - 120_000));
+    await touchLease(meta.id, 'bob');
+
+    const removed = await withEnv({ MOOT_DORMANT_IDLE_MS: '1000' }, () => gcZombies());
+    expect(removed).toEqual([]);
+    expect((await loadMeta(meta.id)).dormant_at).toBeNull();
   });
 
   it('keeps a room while any recorded session pid is alive', async () => {
     const meta = await makeRoom('Session Mixed');
     await register(await addBob(meta));
     await setUpdated(meta, OLD);
+    await ageLeases(meta.id, new Date(Date.now() - 120_000));
     await recordSession(meta.id, 'alice', await deadPid());
     await recordSession(meta.id, 'bob', process.pid);
 
-    const removed = await withSessionGrace('0', () => gcZombies({ ttlMs: 1 }));
+    const removed = await withEnv(
+      { MOOT_GC_SESSION_GRACE_MS: '0', MOOT_DORMANT_IDLE_MS: '0' },
+      () => gcZombies(),
+    );
     expect(removed).toEqual([]);
     expect(await roomExists(meta.id)).toBe(true);
+    expect((await loadMeta(meta.id)).dormant_at).toBeNull();
+  });
+});
+
+describe('gcZombies retention', () => {
+  async function dormantRoom(name: string, dormantAt: string): Promise<RoomMeta> {
+    const meta = await makeRoom(name);
+    await register(meta);
+    const current = await loadMeta(meta.id);
+    current.dormant_at = dormantAt;
+    await saveMeta(current);
+    return meta;
+  }
+
+  it('purges a dormant room past the retention and writes one EXPIRED line', async () => {
+    const meta = await dormantRoom('Expired', new Date(Date.now() - 120_000).toISOString());
+
+    const removed = await withEnv({ MOOT_DORMANT_TTL_MS: '1000' }, () => gcZombies());
+    expect(removed).toEqual([meta.id]);
+    expect(await roomExists(meta.id)).toBe(false);
+    expect((await readRegistry()).rooms).toEqual([]);
+
+    const history = await readFile(historyPath(), 'utf8');
+    expect(history.trim().split('\n')).toHaveLength(1);
+    expect(history).toContain(`room=${meta.id} event=EXPIRED by=engine`);
+    expect(history).toContain('topic="auth topic"');
+    expect(history).toContain('summary=""');
+  });
+
+  it('keeps a dormant room younger than the retention', async () => {
+    const meta = await dormantRoom('Dormant Young', new Date().toISOString());
+
+    const removed = await withEnv({ MOOT_DORMANT_TTL_MS: '60000' }, () => gcZombies());
+    expect(removed).toEqual([]);
+    expect(await roomExists(meta.id)).toBe(true);
+    expect((await loadMeta(meta.id)).dormant_at).not.toBeNull();
+    const history = await readFile(historyPath(), 'utf8').catch(() => '');
+    expect(history).not.toContain('event=EXPIRED');
   });
 });
 
@@ -370,6 +507,20 @@ describe('recordSession', () => {
     await expect(recordSession('20260101-ghost', 'alice', process.pid)).resolves.toBeUndefined();
   });
 
+  it('clears dormant_at even when the pid is already recorded', async () => {
+    const meta = await makeRoom('Session Wake');
+    await recordSession(meta.id, 'alice', process.pid);
+
+    const dormant = await loadMeta(meta.id);
+    dormant.dormant_at = new Date().toISOString();
+    await saveMeta(dormant);
+
+    // The same MCP server calling again must wake the room too: its pid is
+    // already in the file, which must not short-circuit the wake.
+    await recordSession(meta.id, 'alice', process.pid);
+    expect((await loadMeta(meta.id)).dormant_at).toBeNull();
+  });
+
   it('validates both ids before building a path', async () => {
     await expect(recordSession('../escape', 'alice', 123)).rejects.toMatchObject({
       code: 'BAD_ROOM_ID',
@@ -377,6 +528,28 @@ describe('recordSession', () => {
     await expect(recordSession('20260101-alice', '../escape', 123)).rejects.toMatchObject({
       code: 'BAD_AGENT_ID',
     });
+  });
+});
+
+describe('waking a dormant room', () => {
+  it('lets join into a dormant room whose member list was emptied and wakes it', async () => {
+    const meta = await makeRoom('Wake Join');
+    await register(meta);
+    await recordSession(meta.id, 'alice', await deadPid());
+    await withSessionGrace('0', () => gcZombies());
+
+    const before = await loadMeta(meta.id);
+    expect(before.dormant_at).not.toBeNull();
+    expect(before.members).toEqual({});
+
+    const lines = await commandLines(joinRun, ['--room', meta.id, '--agent', 'bob', '--no-gc']);
+    expect(lines[0]).toBe(`ROOM ${meta.id} ACTIVE`);
+    expect(lines.some((line) => line.startsWith('MEMBERS ') && line.includes('bob('))).toBe(true);
+
+    const after = await loadMeta(meta.id);
+    expect(after.dormant_at).toBeNull();
+    expect(Object.keys(after.members)).toEqual(['bob']);
+    expect(after.members.alice).toBeUndefined();
   });
 });
 

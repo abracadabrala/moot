@@ -3262,8 +3262,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path13) {
-      let input = path13;
+    function removeDotSegments(path14) {
+      let input = path14;
       const output = [];
       let nextSlash = -1;
       let len = 0;
@@ -3337,11 +3337,11 @@ var require_utils = __commonJS({
       }
       return output.join("");
     }
-    function removeDotSegmentsRelative(path13) {
-      if (path13 === "" || path13[0] === "/") {
-        return removeDotSegments(path13);
+    function removeDotSegmentsRelative(path14) {
+      if (path14 === "" || path14[0] === "/") {
+        return removeDotSegments(path14);
       }
-      const segments = path13.split("/");
+      const segments = path14.split("/");
       const last = segments.length - 1;
       const output = [];
       let trailingDirectory = false;
@@ -3704,8 +3704,8 @@ var require_schemes = __commonJS({
       }
       if (wsComponent.resourceName) {
         const queryIndex = wsComponent.resourceName.indexOf("?");
-        const path13 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-        wsComponent.path = path13 && path13 !== "/" ? path13 : void 0;
+        const path14 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+        wsComponent.path = path14 && path14 !== "/" ? path14 : void 0;
         wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
         wsComponent.resourceName = void 0;
       }
@@ -8374,6 +8374,7 @@ async function loadMeta(id) {
   const meta2 = parsed;
   if (!Array.isArray(meta2.watchers)) meta2.watchers = [];
   if (!Array.isArray(meta2.parked)) meta2.parked = [];
+  if (typeof meta2.dormant_at !== "string") meta2.dormant_at = null;
   return meta2;
 }
 async function saveMeta(meta2) {
@@ -8413,6 +8414,7 @@ async function createRoom(input) {
       created_at: now,
       updated_at: now,
       sealed_at: null,
+      dormant_at: null,
       members: {},
       watchers: [],
       parked: [],
@@ -8465,20 +8467,38 @@ async function recordSession(id, agent, pid) {
   try {
     const file = sessionPath(id, agent);
     const pids = sessionPids(await readFile2(file, "utf8").catch(() => ""));
-    if (pids.includes(pid)) return;
-    pids.push(pid);
-    const tmp = path4.join(
-      path4.dirname(file),
-      `.${path4.basename(file)}.${process.pid}.${randomBytes5(4).toString("hex")}.tmp`
-    );
-    try {
-      await writeFile2(tmp, `${pids.slice(-SESSION_PID_LIMIT).join("\n")}
+    if (!pids.includes(pid)) {
+      pids.push(pid);
+      const tmp = path4.join(
+        path4.dirname(file),
+        `.${path4.basename(file)}.${process.pid}.${randomBytes5(4).toString("hex")}.tmp`
+      );
+      try {
+        await writeFile2(tmp, `${pids.slice(-SESSION_PID_LIMIT).join("\n")}
 `, "utf8");
-      await rename2(tmp, file);
-    } catch (err) {
-      await rm2(tmp, { force: true });
-      throw err;
+        await rename2(tmp, file);
+      } catch (err) {
+        await rm2(tmp, { force: true });
+        throw err;
+      }
     }
+  } catch {
+  }
+  await wakeRoom(id);
+}
+async function wakeRoom(id) {
+  try {
+    await withRoomLock(id, async () => {
+      let meta2;
+      try {
+        meta2 = await loadMeta(id);
+      } catch {
+        return;
+      }
+      if (meta2.dormant_at === null) return;
+      meta2.dormant_at = null;
+      await saveMeta(meta2);
+    });
   } catch {
   }
 }
@@ -10512,13 +10532,67 @@ async function run(argv, _io) {
 }
 
 // src/core/gc.ts
-import { appendFile, lstat, mkdir as mkdir5, readFile as readFile4, rm as rm4, stat as stat5 } from "node:fs/promises";
+import { appendFile, lstat, mkdir as mkdir5, readFile as readFile4, rm as rm4, stat as stat6 } from "node:fs/promises";
+import path9 from "node:path";
+
+// src/core/activity.ts
+import { readdir as readdir2, stat as stat5 } from "node:fs/promises";
 import path8 from "node:path";
+async function liveWatcherCount(meta2) {
+  const live = /* @__PURE__ */ new Set();
+  for (const watcher of meta2.watchers) {
+    if (live.has(watcher.agent)) continue;
+    if (meta2.members[watcher.agent] === void 0) continue;
+    if (!isPidAlive(watcher.pid)) continue;
+    if (watcher.lstart === "") {
+      live.add(watcher.agent);
+      continue;
+    }
+    const identity = await procIdentity(watcher.pid);
+    if (identity === null || identity.lstart === watcher.lstart) live.add(watcher.agent);
+  }
+  return live.size;
+}
+async function newestActivityMs(git, meta2) {
+  const updated = Date.parse(meta2.updated_at);
+  let newest = Number.isNaN(updated) ? 0 : updated;
+  const stream = await git.committerTime(REFS.stream);
+  if (stream !== null) newest = Math.max(newest, stream.getTime());
+  return newest;
+}
+async function newestLeaseMs(room) {
+  assertRoomId(room);
+  const dir = path8.join(roomDir(room), "leases");
+  let newest = null;
+  let names;
+  try {
+    names = await readdir2(dir);
+  } catch {
+    return null;
+  }
+  for (const name of names) {
+    try {
+      const { mtimeMs } = await stat5(path8.join(dir, name));
+      if (newest === null || mtimeMs > newest) newest = mtimeMs;
+    } catch {
+    }
+  }
+  return newest;
+}
+async function newestRoomActivityMs(room, git, meta2) {
+  let newest = await newestActivityMs(git, meta2);
+  const lease = await newestLeaseMs(room);
+  if (lease !== null) newest = Math.max(newest, lease);
+  return newest;
+}
+
+// src/core/gc.ts
 var ORPHAN_GRACE_MS = 6e4;
 var PURGE_POLL_MS = 200;
 var PURGE_GRACE_DEFAULT_MS = 8e3;
-var GC_TTL_DEFAULT_MS = 1728e5;
 var GC_SESSION_GRACE_DEFAULT_MS = 6e4;
+var DORMANT_IDLE_DEFAULT_MS = 18e5;
+var DORMANT_TTL_DEFAULT_MS = 6048e5;
 var HISTORY_SUMMARY_CHARS = 200;
 function envMs2(name, fallback) {
   const raw = process.env[name];
@@ -10531,15 +10605,15 @@ function sleep3(ms) {
 }
 function safeRoomDir(id) {
   assertRoomId(id);
-  const dir = path8.resolve(roomDir(id));
-  if (path8.dirname(dir) !== path8.resolve(roomsDir())) {
+  const dir = path9.resolve(roomDir(id));
+  if (path9.dirname(dir) !== path9.resolve(roomsDir())) {
     throw new MootError("INTERNAL", `refusing to touch a path outside the rooms directory: ${dir}`);
   }
   return dir;
 }
 async function dirAgeMs(id) {
   try {
-    return Date.now() - (await stat5(safeRoomDir(id))).mtimeMs;
+    return Date.now() - (await stat6(safeRoomDir(id))).mtimeMs;
   } catch {
     return null;
   }
@@ -10576,7 +10650,7 @@ async function scanSessions(room, meta2) {
       if (Number.isSafeInteger(pid) && pid > 1) pids.add(pid);
     }
     try {
-      const mtimeMs = (await stat5(file)).mtimeMs;
+      const mtimeMs = (await stat6(file)).mtimeMs;
       if (newestMtimeMs === null || mtimeMs > newestMtimeMs) newestMtimeMs = mtimeMs;
     } catch {
     }
@@ -10595,7 +10669,7 @@ async function removeRoomDir(id) {
     throw new MootError("INTERNAL", `refusing to remove ${dir}: not a plain directory`);
   }
   try {
-    await stat5(path8.join(dir, "meta.json"));
+    await stat6(path9.join(dir, "meta.json"));
   } catch {
     throw new MootError("INTERNAL", `refusing to remove ${dir}: meta.json is missing`);
   }
@@ -10670,10 +10744,9 @@ function clampChars(text, max) {
   const chars = [...text];
   return chars.length <= max ? text : chars.slice(0, max).join("");
 }
-function historyLine(meta2, state, facts) {
-  const event = state.aborted ? "ABORTED" : "SEALED";
-  const summary = clampChars(facts.lastVerifySummary ?? "", HISTORY_SUMMARY_CHARS);
-  return `${nowIso()} room=${meta2.id} event=${event} by=${facts.actor} topic=${JSON.stringify(
+function historyLine(meta2, event, actor, summaryText) {
+  const summary = clampChars(summaryText ?? "", HISTORY_SUMMARY_CHARS);
+  return `${nowIso()} room=${meta2.id} event=${event} by=${actor} topic=${JSON.stringify(
     meta2.topic
   )} summary=${JSON.stringify(summary)}`;
 }
@@ -10708,7 +10781,15 @@ async function finalizePurge(room) {
       const state = await deriveState(git, current);
       if (state.status !== "SEALED") return;
       if (current.archive || state.aborted) {
-        await appendHistory(historyLine(current, state, await lastControlFacts(git)));
+        const facts = await lastControlFacts(git);
+        await appendHistory(
+          historyLine(
+            current,
+            state.aborted ? "ABORTED" : "SEALED",
+            facts.actor,
+            facts.lastVerifySummary
+          )
+        );
       }
       await registryRemove(room);
       await removeRoomDir(room);
@@ -10718,7 +10799,53 @@ async function finalizePurge(room) {
   }
   return report;
 }
-async function purgeStaleRoom(room) {
+function sessionRuleApplies(scan) {
+  if (scan.members === 0) return true;
+  return scan.withSession === scan.members && scan.pids.size > 0;
+}
+function idleRuleApplies(scan) {
+  if (scan.members === 0) return false;
+  return scan.withSession < scan.members || scan.pids.size === 0;
+}
+async function markRoomDormant(room, rule, windows) {
+  let marked = false;
+  try {
+    await withRoomLock(room, async () => {
+      let meta2;
+      try {
+        meta2 = await loadMeta(room);
+      } catch {
+        return;
+      }
+      if (meta2.dormant_at !== null) return;
+      if (liveWatchers(meta2).length > 0) return;
+      const sessions = await scanSessions(room, meta2);
+      if ([...sessions.pids].some((pid) => isPidAlive(pid))) return;
+      if (rule === "session") {
+        if (!sessionRuleApplies(sessions)) return;
+        const newest = sessions.newestMtimeMs ?? 0;
+        if (Date.now() - newest < windows.sessionGraceMs) return;
+      } else {
+        if (!idleRuleApplies(sessions)) return;
+        const activity = await newestRoomActivityMs(room, new Git(roomGitDir(room)), meta2);
+        if (Date.now() - activity < windows.idleMs) return;
+      }
+      meta2.dormant_at = nowIso();
+      if (rule === "session") {
+        meta2.members = {};
+        meta2.parked = [];
+        meta2.watchers = [];
+      }
+      await saveMeta(meta2);
+      marked = true;
+    });
+  } catch (err) {
+    if (!(isMootError(err) && err.code === "ROOM_NOT_FOUND")) throw err;
+  }
+  return marked;
+}
+async function purgeDormantRoom(room, retentionMs) {
+  let purged = false;
   try {
     await withRoomLock(room, async () => {
       let meta2;
@@ -10728,15 +10855,31 @@ async function purgeStaleRoom(room) {
         return;
       }
       if (liveWatchers(meta2).length > 0) return;
+      if (meta2.dormant_at === null) return;
+      const dormantAt = Date.parse(meta2.dormant_at);
+      if (Number.isNaN(dormantAt) || Date.now() - dormantAt <= retentionMs) return;
+      const git = new Git(roomGitDir(room));
+      let facts = { lastVerifySummary: null, actor: "engine" };
+      try {
+        facts = await lastControlFacts(git);
+      } catch {
+      }
+      await appendHistory(historyLine(meta2, "EXPIRED", "engine", facts.lastVerifySummary));
       await registryRemove(room);
       await removeRoomDir(room);
+      purged = true;
     });
   } catch (err) {
     if (!(isMootError(err) && err.code === "ROOM_NOT_FOUND")) throw err;
   }
+  return purged;
 }
-async function gcZombies(opts = {}) {
-  const ttlMs = opts.ttlMs ?? envMs2("MOOT_GC_TTL_MS", GC_TTL_DEFAULT_MS);
+async function gcZombies() {
+  const windows = {
+    sessionGraceMs: envMs2("MOOT_GC_SESSION_GRACE_MS", GC_SESSION_GRACE_DEFAULT_MS),
+    idleMs: envMs2("MOOT_DORMANT_IDLE_MS", DORMANT_IDLE_DEFAULT_MS)
+  };
+  const retentionMs = envMs2("MOOT_DORMANT_TTL_MS", DORMANT_TTL_DEFAULT_MS);
   const removed = /* @__PURE__ */ new Set();
   const registry2 = await readRegistry();
   const dirs = new Set(await listRoomIds());
@@ -10786,22 +10929,22 @@ async function gcZombies(opts = {}) {
       }
       continue;
     }
-    const sessions = await scanSessions(id, meta2);
-    const withoutSession = sessions.members - sessions.withSession;
-    if (sessions.pids.size > 0 && withoutSession === 0) {
-      if ([...sessions.pids].some((pid) => isPidAlive(pid))) continue;
-      const graceMs = envMs2("MOOT_GC_SESSION_GRACE_MS", GC_SESSION_GRACE_DEFAULT_MS);
-      const newest = sessions.newestMtimeMs ?? 0;
-      if (Date.now() - newest >= graceMs) {
-        await purgeStaleRoom(id);
-        if (!await roomExists(id)) removed.add(id);
-      }
+    if (meta2.dormant_at !== null) {
+      if (await purgeDormantRoom(id, retentionMs)) removed.add(id);
       continue;
     }
-    const updated = Date.parse(meta2.updated_at);
-    if (!Number.isNaN(updated) && Date.now() - updated > ttlMs) {
-      await purgeStaleRoom(id);
-      if (!await roomExists(id)) removed.add(id);
+    const sessions = await scanSessions(id, meta2);
+    if ([...sessions.pids].some((pid) => isPidAlive(pid))) continue;
+    if (sessionRuleApplies(sessions)) {
+      const newest = sessions.newestMtimeMs ?? 0;
+      if (Date.now() - newest < windows.sessionGraceMs) continue;
+      await markRoomDormant(id, "session", windows);
+      continue;
+    }
+    if (idleRuleApplies(sessions)) {
+      const activity = await newestRoomActivityMs(id, git, meta2);
+      if (Date.now() - activity < windows.idleMs) continue;
+      await markRoomDormant(id, "idle", windows);
     }
   }
   return [...removed].sort();
@@ -10836,7 +10979,7 @@ import { readFile as readFs } from "node:fs/promises";
 
 // src/core/files.ts
 import { randomBytes as randomBytes7 } from "node:crypto";
-import { mkdir as mkdir6, realpath, rm as rm5, stat as stat6, writeFile as writeFs } from "node:fs/promises";
+import { mkdir as mkdir6, realpath, rm as rm5, stat as stat7, writeFile as writeFs } from "node:fs/promises";
 import nodePath from "node:path";
 var FILE_LIMITS = {
   maxWriteBytes: 1048576,
@@ -11144,11 +11287,11 @@ async function diffPr(room, agent, pr) {
   if (prTip === null) throw new MootError("FILE_NOT_FOUND", `no such PR branch: ${display}`);
   const mainTip = await git.revParse(REFS.main);
   const base = mainTip ?? await git.emptyTree();
-  const stat7 = await diffStat(git, base, prTip);
+  const stat8 = await diffStat(git, base, prTip);
   const diff = await git.run(["diff", "--no-color", "--no-ext-diff", base, prTip]);
   if (diff.code !== 0) throw gitFailure2("diff", diff.stderr);
   const patch = cutChars(diff.stdout.replace(/\n+$/, ""), FILE_LIMITS.readChars);
-  return { stat: stat7, patch };
+  return { stat: stat8, patch };
 }
 async function mergePr(room, agent, pr, message) {
   assertRoomId(room);
@@ -11170,7 +11313,7 @@ async function mergePr(room, agent, pr, message) {
       const prTree = await git.revParse(`${prTip}^{tree}`);
       if (prTree === null) throw new MootError("GIT_ERROR", `cannot resolve the tree of ${prTip}`);
       await assertTreeWithinLimits(git, prTree);
-      const stat8 = await diffStat(git, empty, prTip);
+      const stat9 = await diffStat(git, empty, prTip);
       const prepared2 = await prepareEvent(
         git,
         fileEvent({
@@ -11185,7 +11328,7 @@ async function mergePr(room, agent, pr, message) {
       await git.updateRefs([{ ref: REFS.main, next: prTip, expected: null }, prepared2.update]);
       meta2.updated_at = nowIso();
       await saveMeta(meta2);
-      return { commit: prTip, stat: stat8, cursor: prepared2.sha };
+      return { commit: prTip, stat: stat9, cursor: prepared2.sha };
     }
     const merged = await git.mergeTree(mainTip, prTip);
     if (!merged.ok) {
@@ -11216,10 +11359,10 @@ async function mergePr(room, agent, pr, message) {
       })
     );
     await git.updateRefs([{ ref: REFS.main, next: commit, expected: mainTip }, prepared.update]);
-    const stat7 = await diffStat(git, mainTree, commit);
+    const stat8 = await diffStat(git, mainTree, commit);
     meta2.updated_at = nowIso();
     await saveMeta(meta2);
-    return { commit, stat: stat7, cursor: prepared.sha };
+    return { commit, stat: stat8, cursor: prepared.sha };
   });
 }
 function isErrno3(err, code) {
@@ -11248,7 +11391,7 @@ async function exportFile(room, filePath, out, opts = {}) {
   if (tip === null) throw new MootError("FILE_NOT_FOUND", `no such file: ${filePath}`);
   const { content } = await findBlob(git, tip, filePath);
   const base = nodePath.resolve(out);
-  const info = await stat6(base).catch(() => null);
+  const info = await stat7(base).catch(() => null);
   const destination = info?.isDirectory() === true ? nodePath.join(base, nodePath.basename(filePath)) : out.endsWith(nodePath.sep) ? nodePath.join(base, nodePath.basename(filePath)) : base;
   const home = await canonical(mootHome());
   const roomPath = await canonical(roomDir(room));
@@ -11260,7 +11403,7 @@ async function exportFile(room, filePath, out, opts = {}) {
     );
   }
   if (!opts.force) {
-    const exists = await stat6(destination).catch(() => null);
+    const exists = await stat7(destination).catch(() => null);
     if (exists !== null) {
       throw new MootError("EXPORT_EXISTS", `destination exists: ${destination} (use --force)`);
     }
@@ -11447,10 +11590,10 @@ async function runDiff(parsed, io2) {
   const pr = required(parsed, "pr");
   await registryRequire(room);
   if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
-  const { stat: stat7, patch } = await diffPr(room, agent, pr);
+  const { stat: stat8, patch } = await diffPr(room, agent, pr);
   const display = `pr/${agent}-${pr}`;
   io2.out(`DIFF ${escapeUntrusted(display)}`);
-  const body = stat7 === "" ? patch : patch === "" ? stat7 : `${stat7}
+  const body = stat8 === "" ? patch : patch === "" ? stat8 : `${stat8}
 
 ${patch}`;
   for (const line of wrapUntrusted("FILE", { ref: display }, body, NONCE)) io2.out(line);
@@ -11619,7 +11762,7 @@ async function run5(argv, io2) {
 // src/core/messages.ts
 import { randomBytes as randomBytes8 } from "node:crypto";
 import { mkdir as mkdir7, readFile as readFile6, rename as rename4, rm as rm6, writeFile as writeFile6 } from "node:fs/promises";
-import path9 from "node:path";
+import path10 from "node:path";
 var MSG_TYPES = ["info", "question", "answer", "request", "blocked", "ack"];
 var CONTROL_TYPES = ["PROPOSE_DONE", "VERIFY_PASS", "VERIFY_REJECT", "ACK_STOP"];
 var MAX_BODY_CHARS = 16e3;
@@ -11946,10 +12089,10 @@ async function markSeen(room, agent, ids) {
     }
     if (seen.size === before) return;
     const file = seenPath(room, agent);
-    await mkdir7(path9.dirname(file), { recursive: true });
-    const tmp = path9.join(
-      path9.dirname(file),
-      `.${path9.basename(file)}.${process.pid}.${randomBytes8(4).toString("hex")}.tmp`
+    await mkdir7(path10.dirname(file), { recursive: true });
+    const tmp = path10.join(
+      path10.dirname(file),
+      `.${path10.basename(file)}.${process.pid}.${randomBytes8(4).toString("hex")}.tmp`
     );
     try {
       await writeFile6(tmp, `${[...seen].join("\n")}
@@ -12080,11 +12223,15 @@ async function run6(argv, io2) {
     if (state.status === "SEALED") {
       throw new MootError("ROOM_SEALED", `room ${room} is sealed`);
     }
+    let changed = false;
+    if (meta2.dormant_at !== null) {
+      meta2.dormant_at = null;
+      changed = true;
+    }
     const existing = isMember(meta2, agent);
     const observer = existing ? meta2.members[agent].observer : asObserver || state.status === "VERIFYING" || state.status === "CLOSING";
     const role = roleOpt ?? (existing ? meta2.members[agent].role : observer ? "observer" : "member");
     let joined = false;
-    let changed = false;
     if (!existing) {
       addMember(meta2, agent, role, observer);
       joined = true;
@@ -12211,31 +12358,7 @@ async function run7(argv, io2) {
 }
 
 // src/commands/list.ts
-import path10 from "node:path";
-
-// src/core/activity.ts
-async function liveWatcherCount(meta2) {
-  const live = /* @__PURE__ */ new Set();
-  for (const watcher of meta2.watchers) {
-    if (live.has(watcher.agent)) continue;
-    if (meta2.members[watcher.agent] === void 0) continue;
-    if (!isPidAlive(watcher.pid)) continue;
-    if (watcher.lstart === "") {
-      live.add(watcher.agent);
-      continue;
-    }
-    const identity = await procIdentity(watcher.pid);
-    if (identity === null || identity.lstart === watcher.lstart) live.add(watcher.agent);
-  }
-  return live.size;
-}
-async function newestActivityMs(git, meta2) {
-  const updated = Date.parse(meta2.updated_at);
-  let newest = Number.isNaN(updated) ? 0 : updated;
-  const stream = await git.committerTime(REFS.stream);
-  if (stream !== null) newest = Math.max(newest, stream.getTime());
-  return newest;
-}
+import path11 from "node:path";
 
 // src/core/matching.ts
 var CJK_RUN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
@@ -12278,10 +12401,10 @@ function isTermMatch(match) {
 // src/commands/list.ts
 function workspaceMatches(query, roomWorkspace) {
   if (roomWorkspace === null) return false;
-  const a = path10.resolve(query);
-  const b = path10.resolve(roomWorkspace);
+  const a = path11.resolve(query);
+  const b = path11.resolve(roomWorkspace);
   if (a === b) return true;
-  return b.startsWith(`${a}${path10.sep}`) || a.startsWith(`${b}${path10.sep}`);
+  return b.startsWith(`${a}${path11.sep}`) || a.startsWith(`${b}${path11.sep}`);
 }
 function field4(value) {
   return escapeUntrusted(value).replace(/\r\n|\n|\r/g, " ");
@@ -12304,15 +12427,17 @@ async function matchLine(candidate) {
   const ws = entry.workspace === null ? "none" : field4(entry.workspace);
   const live = meta2 === null ? 0 : await liveWatcherCount(meta2);
   const last = await lastLabel(candidate);
-  return `${field4(entry.id)} ${entry.status} members=${memberCount(meta2)} live=${live} last=${last} ws=${ws} topic="${field4(entry.topic)}"`;
+  const dormant = meta2 !== null && meta2.dormant_at !== null ? "yes" : "no";
+  return `${field4(entry.id)} ${entry.status} members=${memberCount(meta2)} live=${live} last=${last} dormant=${dormant} ws=${ws} topic="${field4(entry.topic)}"`;
 }
 async function run8(argv, io2) {
-  const parsed = parseArgs(argv, ["gc"]);
-  assertKnownOpts(parsed, ["workspace", "q", "agent", "gc"]);
+  const parsed = parseArgs(argv, ["dormant", "gc"]);
+  assertKnownOpts(parsed, ["workspace", "q", "dormant", "agent", "gc"]);
   rejectUnexpectedPositional(parsed);
   const agent = resolveAgent(optString(parsed, "agent"));
   const workspace = optString(parsed, "workspace");
   const keyword = optString(parsed, "q");
+  const includeDormant = optBool(parsed, "dormant");
   const collect = optBool(parsed, "gc", true);
   const removed = collect ? await gcZombies() : [];
   const registry2 = await readRegistry();
@@ -12321,6 +12446,7 @@ async function run8(argv, io2) {
     if (entry.status === "SEALED") continue;
     const meta2 = await loadMeta(entry.id).catch(() => null);
     const spec = meta2?.spec ?? "";
+    if (!includeDormant && meta2 !== null && meta2.dormant_at !== null) continue;
     if (workspace !== void 0 && !workspaceMatches(workspace, entry.workspace)) continue;
     const score = keyword === void 0 ? { matched: 0, total: 0 } : matchTerms(keyword, [entry.name, entry.topic, spec]);
     if (keyword !== void 0 && !isTermMatch(score)) continue;
@@ -12352,7 +12478,7 @@ import { randomBytes as randomBytes9 } from "node:crypto";
 import { readFileSync as readFileSync2 } from "node:fs";
 import { mkdir as mkdir8, mkdtemp, readFile as readFile9, rm as rm7, writeFile as writeFile7 } from "node:fs/promises";
 import os2 from "node:os";
-import path12 from "node:path";
+import path13 from "node:path";
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/util.js
 var util_exports = {};
@@ -12591,10 +12717,10 @@ function mergeDefs(...defs) {
 function cloneDef(schema) {
   return mergeDefs(schema._zod.def);
 }
-function getElementAtPath(obj, path13) {
-  if (!path13)
+function getElementAtPath(obj, path14) {
+  if (!path14)
     return obj;
-  return path13.reduce((acc, key) => acc?.[key], obj);
+  return path14.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -12934,11 +13060,11 @@ function explicitlyAborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path13, issues) {
+function prefixIssues(path14, issues) {
   return issues.map((iss) => {
     var _a3;
     (_a3 = iss).path ?? (_a3.path = []);
-    iss.path.unshift(path13);
+    iss.path.unshift(path14);
     return iss;
   });
 }
@@ -13396,16 +13522,16 @@ function flattenError(error2, mapper = (issue2) => issue2.message) {
 }
 function formatError(error2, mapper = (issue2) => issue2.message) {
   const fieldErrors = { _errors: [] };
-  const processError = (error3, path13 = []) => {
+  const processError = (error3, path14 = []) => {
     for (const issue2 of error3.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path13, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path14, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path13, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path14, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path13, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path14, ...issue2.path]);
       } else {
-        const fullpath = [...path13, ...issue2.path];
+        const fullpath = [...path14, ...issue2.path];
         if (fullpath.length === 0) {
           fieldErrors._errors.push(mapper(issue2));
         } else {
@@ -22139,7 +22265,7 @@ var StdioServerTransport = class {
 };
 
 // skills/moot/SKILL.md
-var SKILL_default = '---\nname: moot\ndescription: "Collaborate with local agents (Claude, Codex, ...) on a shared task via moot MCP tools: divide work, share files, cross-verify. Ephemeral rooms, deleted when sealed."\n---\n\n# Moot\n\nEphemeral rooms for local multi-agent work via the `moot` MCP server. The request names a room id, task, or both.\n\n1. Find it: `moot_room` list with `workspace`; one match, join; none, list with `q` = one or two key words of the task; still none, `open` it (task as `spec`); several, join the one with `live>0`, else the newest `last`; unclear, ask the human.\n2. Omit `agent` unless the human named you; `open`/`join` show it as `me=`.\n3. Use the MCP tools for all room work; `open`/`join` return the rules. After a question or an ETA, wait (`op=wait`, then `op=park`); do not stop with the room unsealed. When your part is done: `moot_file` write, then `PROPOSE_DONE`; verify the others; `ACK_STOP`; the engine seals the room. Then report.\n4. Longer waits: background `node "<this skill\'s folder>/scripts/moot.mjs" watch --room ID --agent ME --since CURSOR`.\n';
+var SKILL_default = '---\nname: moot\ndescription: "Collaborate with local agents (Claude, Codex, ...) on a shared task via moot MCP tools: divide work, share files, cross-verify. Ephemeral rooms, deleted when sealed."\n---\n\n# Moot\n\nEphemeral rooms for local multi-agent work via the `moot` MCP server. The request names a room id, task, or both.\n\n1. Find it: `moot_room` list with `workspace`; one match, join; none, list with `q` = one or two key words of the task; still none, `open` it (task as `spec`); several, join the one with `live>0`, else the newest `last`; unclear, ask the human. To continue an earlier task the human names: `moot_room` list with `dormant=true` and `q` = key words; one match, join it; several, ask the human.\n2. Omit `agent` unless the human named you; `open`/`join` show it as `me=`.\n3. Use the MCP tools for all room work; `open`/`join` return the rules. After a question or an ETA, wait (`op=wait`, then `op=park`); do not stop with the room unsealed. When your part is done: `moot_file` write, then `PROPOSE_DONE`; verify the others; `ACK_STOP`; the engine seals the room. Then report.\n4. Longer waits: background `node "<this skill\'s folder>/scripts/moot.mjs" watch --room ID --agent ME --since CURSOR`.\n';
 
 // src/commands/open.ts
 import { readFileSync } from "node:fs";
@@ -22322,7 +22448,7 @@ async function run10(argv, io2) {
 // src/commands/post.ts
 import { execFile as execFile5 } from "node:child_process";
 import { readFile as readFile7 } from "node:fs/promises";
-import path11 from "node:path";
+import path12 from "node:path";
 
 // src/commands/signal.ts
 var KNOWN_OPTS = [
@@ -22505,7 +22631,7 @@ function runGit(args) {
   });
 }
 async function resolveWorkspace(dir) {
-  const root = path11.resolve(dir);
+  const root = path12.resolve(dir);
   const head = await runGit(["--no-optional-locks", "-C", root, "rev-parse", "HEAD"]);
   const sha = head.stdout.trim();
   if (head.code !== 0 || !SHA_RE2.test(sha)) {
@@ -22826,6 +22952,7 @@ var TOOLS = [
         spec: S_STRING,
         workspace: S_STRING,
         q: S_STRING,
+        dormant: S_BOOLEAN,
         type: S_STRING,
         room_sha: S_STRING,
         ws_sha: S_STRING,
@@ -22983,8 +23110,8 @@ function needsFile(value) {
   return value === "-" || value.includes("\0");
 }
 async function withTempText(content, fn) {
-  const dir = await mkdtemp(path12.join(os2.tmpdir(), "moot-mcp-"));
-  const file = path12.join(dir, "text");
+  const dir = await mkdtemp(path13.join(os2.tmpdir(), "moot-mcp-"));
+  const file = path13.join(dir, "text");
   try {
     await writeFile7(file, content, { mode: 384 });
     return await fn(file);
@@ -23016,7 +23143,7 @@ async function writeWaitStreak(room, agent, count) {
     assertRoomId(room);
     if (!await roomExists(room)) return;
     const target = waitStreakPath(room, agent);
-    await mkdir8(path12.dirname(target), { recursive: true });
+    await mkdir8(path13.dirname(target), { recursive: true });
     await writeFile7(target, `${count}
 `, "utf8");
   } catch {
@@ -23053,6 +23180,7 @@ async function runRoom(fields, io2, defaultAgent) {
       const argv = [];
       pushString(argv, "workspace", optionalString(fields, "workspace"));
       pushString(argv, "q", optionalString(fields, "q"));
+      pushBoolean(argv, "dormant", optionalBoolean(fields, "dormant"));
       pushString(argv, "agent", effectiveAgent(fields, defaultAgent));
       return run8(argv, io2);
     }
@@ -23303,7 +23431,7 @@ function readPackageVersion() {
   return "0.0.0";
 }
 function enginePath() {
-  return path12.resolve(process.argv[1] ?? process.execPath);
+  return path13.resolve(process.argv[1] ?? process.execPath);
 }
 async function runMcp() {
   const defaultAgent = newServerAgent();
@@ -23367,8 +23495,9 @@ async function run17(argv, io2) {
       const members2 = Object.values(meta2.members).filter((member) => !member.kicked).length;
       const live = await liveWatcherCount(meta2);
       const last = formatLastActivity(Date.now() - await newestActivityMs(git, meta2));
+      const dormant = meta2.dormant_at !== null ? "yes" : "no";
       io2.out(
-        `ROOM ${entry.id} ${state.status} members=${members2} live=${live} last=${last} updated=${meta2.updated_at} topic="${oneLine5(meta2.topic)}"`
+        `ROOM ${entry.id} ${state.status} members=${members2} live=${live} last=${last} dormant=${dormant} updated=${meta2.updated_at} topic="${oneLine5(meta2.topic)}"`
       );
       printed += 1;
     } catch {
@@ -23432,8 +23561,9 @@ var PUBLIC_COMMANDS = [
 ];
 var COMMAND_HELP = {
   list: [
-    "USAGE moot list [--workspace PATH] [--q KEYWORD] [--agent ID] [--no-gc]",
+    "USAGE moot list [--workspace PATH] [--q KEYWORD] [--dormant] [--agent ID] [--no-gc]",
     "Matches rooms by workspace path or by keyword in name, topic or spec.",
+    "Rooms whose sessions have ended are dormant and hidden unless --dormant is given.",
     "Zombie rooms are collected first unless --no-gc is given."
   ],
   open: [

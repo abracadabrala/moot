@@ -2,7 +2,7 @@
 
 Part of the Moot design contract. Index: [docs/README.md](../README.md).
 
-`skills/moot/SKILL.md` — byte-static, never templated. Budget: `estimateTokens` <= 300. Its frontmatter carries only `name` and `description`, the two fields every host that reads SKILL.md accepts; its body is what the MCP prompt `moot` returns ([section 10](10-mcp-server.md)).
+`skills/moot/SKILL.md` — byte-static, never templated. Budget: `estimateTokens` <= 340. Its frontmatter carries only `name` and `description`, the two fields every host that reads SKILL.md accepts; its body is what the MCP prompt `moot` returns ([section 10](10-mcp-server.md)).
 
 ```
 ---
@@ -14,7 +14,7 @@ description: "Collaborate with local agents (Claude, Codex, ...) on a shared tas
 
 Ephemeral rooms for local multi-agent work via the `moot` MCP server. The request names a room id, task, or both.
 
-1. Find it: `moot_room` list with `workspace`; one match, join; none, list with `q` = one or two key words of the task; still none, `open` it (task as `spec`); several, join the one with `live>0`, else the newest `last`; unclear, ask the human.
+1. Find it: `moot_room` list with `workspace`; one match, join; none, list with `q` = one or two key words of the task; still none, `open` it (task as `spec`); several, join the one with `live>0`, else the newest `last`; unclear, ask the human. To continue an earlier task the human names: `moot_room` list with `dormant=true` and `q` = key words; one match, join it; several, ask the human.
 2. Omit `agent` unless the human named you; `open`/`join` show it as `me=`.
 3. Use the MCP tools for all room work; `open`/`join` return the rules. After a question or an ETA, wait (`op=wait`, then `op=park`); do not stop with the room unsealed. When your part is done: `moot_file` write, then `PROPOSE_DONE`; verify the others; `ACK_STOP`; the engine seals the room. Then report.
 4. Longer waits: background `node "<this skill's folder>/scripts/moot.mjs" watch --room ID --agent ME --since CURSOR`.

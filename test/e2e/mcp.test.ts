@@ -75,6 +75,7 @@ interface ToolResult {
 
 interface RoomMetaFile {
   status: string;
+  dormant_at: string | null;
   members: Record<string, { role: string; observer: boolean; kicked: boolean }>;
   watchers: { pid: number; agent: string; kind: string }[];
   parked: { agent: string; since: string | null; clipboard: boolean }[];
@@ -321,6 +322,7 @@ const TOOL_FIELDS: Record<string, string[]> = {
     'spec',
     'workspace',
     'q',
+    'dormant',
     'type',
     'room_sha',
     'ws_sha',
@@ -391,7 +393,15 @@ async function skillBody(): Promise<string> {
 }
 
 const INTEGER_FIELDS = new Set(['start', 'end', 'timeout']);
-const BOOLEAN_FIELDS = new Set(['observer', 'ws_dirty', 'solo', 'reply', 'force', 'notify']);
+const BOOLEAN_FIELDS = new Set([
+  'observer',
+  'dormant',
+  'ws_dirty',
+  'solo',
+  'reply',
+  'force',
+  'notify',
+]);
 
 function expectToolList(tools: ToolDefinition[]): void {
   expect(tools.map((tool) => tool.name)).toEqual(['moot_room', 'moot_msg', 'moot_file']);
@@ -582,7 +592,7 @@ describe('mcp over stdio', () => {
     );
   });
 
-  it('collects a room after the MCP server that opened it has exited', async () => {
+  it('keeps a room dormant after its MCP server exits, and a later server resumes it by task', async () => {
     const client = await startClient();
     const opened = expectOk(
       await client.call('moot_room', {
@@ -600,21 +610,57 @@ describe('mcp over stdio', () => {
     const sessionFile = path.join(homeDir(), 'rooms', room, 'leases', 'alice.session');
     expect((await readFile(sessionFile, 'utf8')).trim()).toBe(String(pid));
 
-    // While the server is alive, even a zero grace keeps the room.
+    // While the server is alive, even a zero grace keeps the room awake.
     const alive = await cli(['list'], { MOOT_GC_SESSION_GRACE_MS: '0' });
     expect(alive.code, alive.stdout).toBe(0);
     expect(alive.stdout).toContain('ROOMS 1');
-    expect(alive.stdout).not.toContain('GC removed=');
+    expect(alive.stdout).toContain('dormant=no');
 
     await client.close();
+
     const dead = await cli(['list'], { MOOT_GC_SESSION_GRACE_MS: '0' });
     expect(dead.code, dead.stdout).toBe(0);
-    expect(dead.stdout).toContain('GC removed=1 ids=');
-    expect(dead.stdout).toContain(room);
-    await waitFor(async () => !(await pathExists(path.join(homeDir(), 'rooms', room))), {
-      what: 'room directory removed after the MCP session ended',
-    });
-    expect((await readRegistry()).rooms).toHaveLength(0);
+    expect(dead.stdout).toContain('ROOMS 0');
+    expect(dead.stdout).toContain('NO_ROOMS');
+    expect(dead.stdout).not.toContain('GC removed=');
+    expect(await pathExists(path.join(homeDir(), 'rooms', room))).toBe(true);
+    const dormant = await readMeta(room);
+    expect(dormant.dormant_at).toEqual(expect.any(String));
+    expect(Object.keys(dormant.members)).toHaveLength(0);
+    expect((await readRegistry()).rooms.map((entry) => entry.id)).toEqual([room]);
+
+    const shown = await cli(['list', '--dormant'], { MOOT_GC_SESSION_GRACE_MS: '0' });
+    expect(shown.code, shown.stdout).toBe(0);
+    expect(shown.stdout).toContain('ROOMS 1');
+    expect(shown.stdout).toContain(`MATCH ${room} ACTIVE members=0 live=0 last=`);
+    expect(shown.stdout).toContain('dormant=yes ws=none topic="session gc"');
+
+    // The same task is findable over MCP with the dormant field, and the
+    // second server can resume it: join is the way back into an emptied room.
+    const second = await startClient();
+    const found = expectOk(
+      await second.call('moot_room', {
+        op: 'list',
+        dormant: true,
+        q: 'session gc',
+        agent: 'bob',
+      }),
+    );
+    expect(found).toContain('ROOMS 1');
+    expect(found).toContain(`MATCH ${room} ACTIVE members=0 live=0 last=`);
+    expect(found).toContain('dormant=yes');
+
+    const joined = expectOk(await second.call('moot_room', { op: 'join', room, agent: 'bob' }));
+    expect(joined).toContain(`ROOM ${room} ACTIVE`);
+    expect(joined).toContain('bob(member,reviewer');
+
+    const status = await cli(['status'], { MOOT_GC_SESSION_GRACE_MS: '0' });
+    expect(status.code, status.stdout).toBe(0);
+    const line = status.stdout.split('\n').find((entry) => entry.startsWith(`ROOM ${room} `));
+    expect(line).toBeDefined();
+    expect(line).toContain(`ROOM ${room} ACTIVE members=1 live=0 last=`);
+    expect(line).toContain('dormant=no updated=');
+    expect(line).toContain('topic="session gc"');
   });
 
   it('moot_room drives list, open and join, appending the rules card', async () => {

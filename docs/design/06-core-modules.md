@@ -134,7 +134,7 @@ export function listRoomIds(): Promise<string[]>;
 ```
 `createRoom` creates `moot.git`, `leases/`, writes `meta.json` with the opener as the first member, and does **not** touch the registry (the caller adds the entry under the registry lock). It does not choose the final id; `open` handles collisions by appending `-2`, `-3`. A new room starts with `parked: []`, and `setParked` / `clearParked` maintain it. Process identity comes from proc.ts.
 
-`recordSession` validates both ids, appends `pid` to `<room>/leases/<agent>.session` once, and keeps the 16 most recent pids. The file holds one decimal pid per line; the rewrite goes through a temp file in the same directory and a rename. Every filesystem failure is swallowed: the session file is a GC hint, never a reason for a room operation to fail. A command calls it after the room and the agent are resolved and only when `Io.sessionPid` is set.
+`recordSession` validates both ids, appends `pid` to `<room>/leases/<agent>.session` once, and keeps the 16 most recent pids. The file holds one decimal pid per line; the rewrite goes through a temp file in the same directory and a rename. Every filesystem failure is swallowed: the session file is a GC hint, never a reason for a room operation to fail. The same call wakes the room: under the room lock, a non-null `dormant_at` becomes `null`. A command calls it after the room and the agent are resolved and only when `Io.sessionPid` is set, so any MCP operation by a member wakes a dormant room.
 
 ### registry.ts
 ```ts
@@ -187,16 +187,20 @@ export function abortRoom(room: string, by: string, reason: string): Promise<Sig
 ### gc.ts
 ```ts
 export function finalizePurge(room: string): Promise<{ reaped: number[]; terminated: number[] }>;
-export function gcZombies(opts?: { ttlMs?: number }): Promise<string[]>;
+export function gcZombies(): Promise<string[]>;
 export function appendHistory(line: string): Promise<void>;
 ```
 `finalizePurge`: wait up to 8 s (poll every 200 ms) for every registered watcher pid to exit; for each survivor send `SIGTERM` only if `procIdentity(pid)` still matches the recorded `lstart` **and** the command line contains `moot` and the room id; then, under the room lock: confirm the state is `SEALED`; write the history line when `meta.archive` is set; remove the registry entry (registry lock, taken inside the room lock); and only then remove the room directory (after `assertRoomId` and after checking that the resolved path is a direct child of `roomsDir()` and contains `meta.json`). Index first, directory second: a concurrent `list` or `join` must never see a half-deleted room, and a crash between the two steps leaves an unregistered directory that `gcZombies` removes.
 
-`gcZombies` (default `ttlMs` 48 h) removes, and returns the ids of: registry entries whose directory no longer exists (the entry is dropped); directories without a readable `meta.json` older than 60 s; directories not present in the registry and older than 60 s; rooms whose derived state is `SEALED` (via `finalizePurge`); registered rooms with no live watcher whose members' sessions have all ended; and, only when some non-kicked member has no session file, rooms whose `updated_at` is older than the TTL (re-checked under the room lock: a watcher that registered since the first look blocks the removal). It never touches a room with a live watcher.
+`gcZombies` removes, and returns the ids of: registry entries whose directory no longer exists (the entry is dropped); directories without a readable `meta.json` older than 60 s; directories not present in the registry and older than 60 s; and rooms whose derived state is `SEALED` (via `finalizePurge`). It never touches a room with a live watcher. A registered, non-`SEALED` room with no live watcher is never deleted for being idle: it becomes dormant, and only the retention purges it.
 
-The session rule reads `<room>/leases/<agent>.session` for every non-kicked member and treats every integer greater than 1 in those files as a session pid. When at least one pid is found and every non-kicked member has a session file, a live pid keeps the room; when none is alive, the room is purged with `purgeStaleRoom` once the newest session-file mtime is at least `MOOT_GC_SESSION_GRACE_MS` old (default 60 000 ms). A member without a session file — a CLI member, or a room created before sessions existed — keeps the 48 h inactivity rule.
+Dormancy has two rules. The **session rule** applies when at least one non-kicked member has a session file and every non-kicked member has one (or when no non-kicked member is left): the sessions are the room's liveness. A live recorded pid keeps the room awake; when none is alive, the room becomes dormant once the newest session-file mtime is at least `MOOT_GC_SESSION_GRACE_MS` old (default 60 000 ms). Those sessions can never return, so this rule also empties `meta.members` and clears `parked` and `watchers`; the event stream keeps the record, and only `join` can admit an agent again. The **idle rule** applies when liveness is unknown — some non-kicked member has no session file, or no session file holds a valid pid. It marks the room dormant when there has been no activity for `MOOT_DORMANT_IDLE_MS` (default 1 800 000 ms). Activity is the newest of `meta.updated_at`, the committer time of the `refs/moot/stream` tip, and the newest lease mtime under `<room>/leases/`. This rule cannot know who is gone, so it leaves the member list alone.
 
-History line: `{ISO} room={id} event=SEALED|ABORTED by={agent} topic="{topic}" summary="{first 200 chars of the last verify summary}"`. Aborts are always logged, whatever `archive` says.
+Marking a room dormant runs under the room lock and re-checks that no watcher is live and no recorded session pid is alive; a room that vanished is a no-op. A dormant room stays hidden from discovery and is purged once `dormant_at` is older than `MOOT_DORMANT_TTL_MS` (default 604 800 000 ms, seven days); that purge is also re-checked under the room lock, and it appends one history line with `event=EXPIRED by=engine` before removing the registry entry and the directory. A room that only became dormant is not returned by `gcZombies`; only a purge is.
+
+The session scan reads `<room>/leases/<agent>.session` for every non-kicked member and treats every integer greater than 1 in those files as a session pid. A file with no valid pid still counts as a session file, so such a room falls under the idle rule.
+
+History line: `{ISO} room={id} event=SEALED|ABORTED|EXPIRED by={agent} topic="{topic}" summary="{first 200 chars of the last verify summary}"`. Aborts are always logged, whatever `archive` says; a dormant room's expiry is always logged with `by=engine`.
 
 ### files.ts
 ```ts

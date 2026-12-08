@@ -64,8 +64,9 @@ const PUBLIC_COMMANDS: [string, string][] = [
 
 const COMMAND_HELP: Record<string, string[]> = {
   list: [
-    'USAGE moot list [--workspace PATH] [--q KEYWORD] [--agent ID] [--no-gc]',
+    'USAGE moot list [--workspace PATH] [--q KEYWORD] [--dormant] [--agent ID] [--no-gc]',
     'Matches rooms by workspace path or by keyword in name, topic or spec.',
+    'Rooms whose sessions have ended are dormant and hidden unless --dormant is given.',
     'Zombie rooms are collected first unless --no-gc is given.',
   ],
   open: [

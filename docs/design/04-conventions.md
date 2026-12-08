@@ -82,4 +82,6 @@ These environment variables override timing constants. They exist for tests and 
 | `MOOT_WATCH_PATROL_MS` | 30000 |
 | `MOOT_STALL_GRACE_MS` | 180000 (the floor of the grace formula) |
 | `MOOT_PURGE_GRACE_MS` | 8000 |
-| `MOOT_GC_TTL_MS` | 172800000 |
+| `MOOT_GC_SESSION_GRACE_MS` | 60000 |
+| `MOOT_DORMANT_IDLE_MS` | 1800000 |
+| `MOOT_DORMANT_TTL_MS` | 604800000 |

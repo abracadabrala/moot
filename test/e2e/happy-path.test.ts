@@ -226,7 +226,7 @@ describe('e2e happy path', () => {
       const statusActive = await moot(['status']);
       const activeLine = matchOrThrow(
         linesOf(statusActive.stdout)[0],
-        /^ROOM (\S+) ACTIVE members=2 live=0 last=\S+ updated=(\S+) topic="(.*)"$/,
+        /^ROOM (\S+) ACTIVE members=2 live=0 last=\S+ dormant=no updated=(\S+) topic="(.*)"$/,
       );
       expect(activeLine[1]).toBe(room);
       expect(ISO_RE.test(activeLine[2])).toBe(true);
@@ -419,7 +419,7 @@ describe('e2e happy path', () => {
       const statusVerifying = await moot(['status']);
       const verifyingLine = matchOrThrow(
         linesOf(statusVerifying.stdout)[0],
-        /^ROOM (\S+) VERIFYING members=2 live=0 last=\S+ updated=(\S+) topic="(.*)"$/,
+        /^ROOM (\S+) VERIFYING members=2 live=0 last=\S+ dormant=no updated=(\S+) topic="(.*)"$/,
       );
       expect(verifyingLine[1]).toBe(room);
       expect(ISO_RE.test(verifyingLine[2])).toBe(true);

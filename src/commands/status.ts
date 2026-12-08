@@ -32,8 +32,9 @@ export async function run(argv: string[], io: Io): Promise<number> {
       const members = Object.values(meta.members).filter((member) => !member.kicked).length;
       const live = await liveWatcherCount(meta);
       const last = formatLastActivity(Date.now() - (await newestActivityMs(git, meta)));
+      const dormant = meta.dormant_at !== null ? 'yes' : 'no';
       io.out(
-        `ROOM ${entry.id} ${state.status} members=${members} live=${live} last=${last} updated=${meta.updated_at} topic="${oneLine(meta.topic)}"`,
+        `ROOM ${entry.id} ${state.status} members=${members} live=${live} last=${last} dormant=${dormant} updated=${meta.updated_at} topic="${oneLine(meta.topic)}"`,
       );
       printed += 1;
     } catch {

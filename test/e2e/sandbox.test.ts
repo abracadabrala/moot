@@ -130,7 +130,7 @@ describe('a sandbox without ps', () => {
     expect(status.code, status.stdout).toBe(0);
     expect(status.stdout).toMatch(
       new RegExp(
-        `^ROOM ${room} ACTIVE members=2 live=1 last=\\S+ updated=\\S+ topic="sandbox topic"$`,
+        `^ROOM ${room} ACTIVE members=2 live=1 last=\\S+ dormant=no updated=\\S+ topic="sandbox topic"$`,
         'm',
       ),
     );

@@ -104,6 +104,7 @@ export const TOOLS: Tool[] = [
         spec: S_STRING,
         workspace: S_STRING,
         q: S_STRING,
+        dormant: S_BOOLEAN,
         type: S_STRING,
         room_sha: S_STRING,
         ws_sha: S_STRING,
@@ -382,6 +383,7 @@ async function runRoom(fields: Fields, io: Io, defaultAgent: string): Promise<nu
       const argv: string[] = [];
       pushString(argv, 'workspace', optionalString(fields, 'workspace'));
       pushString(argv, 'q', optionalString(fields, 'q'));
+      pushBoolean(argv, 'dormant', optionalBoolean(fields, 'dormant'));
       pushString(argv, 'agent', effectiveAgent(fields, defaultAgent));
       return listCmd.run(argv, io);
     }

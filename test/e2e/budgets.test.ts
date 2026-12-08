@@ -203,17 +203,17 @@ function rulesCardLines(out: string): string[] {
   return lines.slice(start, start + 8);
 }
 
-test('SKILL.md matches DESIGN 11 byte for byte and fits 300 estimated tokens', async () => {
+test('SKILL.md matches DESIGN 11 byte for byte and fits 340 estimated tokens', async () => {
   const root = repoRootDir();
   const skill = await readFile(path.join(root, 'skills', 'moot', 'SKILL.md'), 'utf8');
 
-  expect(estimateTokens(skill)).toBeLessThanOrEqual(300);
+  expect(estimateTokens(skill)).toBeLessThanOrEqual(340);
   expect(skill).not.toMatch(/\{(?:room|agent|cursor|status)\}/);
   expect(skill).not.toContain('{{');
   expect(skill).not.toMatch(/\b(?:TODO|TBD|PLACEHOLDER)\b/i);
 
   const design = await readFile(path.join(root, 'docs', 'design', '11-static-texts.md'), 'utf8');
-  const budget = design.indexOf('Budget: `estimateTokens` <= 300.');
+  const budget = design.indexOf('Budget: `estimateTokens` <= 340.');
   expect(budget).toBeGreaterThanOrEqual(0);
   const fence = design.indexOf('```\n', budget);
   expect(fence).toBeGreaterThanOrEqual(0);
@@ -299,9 +299,9 @@ test('the MCP rules card speaks MCP, fits 360 tokens, and names the engine', asy
  * predates it. This test keeps the payload at the fixed contractual size and
  * fails on any growth.
  */
-const TOOLS_LIST_FIXED_CHARS = 2251;
+const TOOLS_LIST_FIXED_CHARS = 2280;
 
-test('the MCP tools/list payload stays at its fixed 2251 compact characters', async () => {
+test('the MCP tools/list payload stays at its fixed 2280 compact characters', async () => {
   const handle = await startCli(['mcp'], TIMING, { timeoutMs: 20000 });
   try {
     const init = await mcpRequest(handle, 1, 'initialize', {

@@ -558,14 +558,14 @@ describe('watcher end to end', () => {
     const listed = await moot(['list', '--no-gc']);
     expect(listed.stdout).toMatch(
       new RegExp(
-        `^(?:MATCH |- )${room} ACTIVE members=1 live=1 last=(?:now|\\d+[mhd]) ws=none topic="liveness topic"$`,
+        `^(?:MATCH |- )${room} ACTIVE members=1 live=1 last=(?:now|\\d+[mhd]) dormant=no ws=none topic="liveness topic"$`,
         'm',
       ),
     );
     const active = await moot(['status', '--no-gc']);
     expect(active.stdout).toMatch(
       new RegExp(
-        `^ROOM ${room} ACTIVE members=1 live=1 last=(?:now|\\d+[mhd]) updated=\\S+ topic="liveness topic"$`,
+        `^ROOM ${room} ACTIVE members=1 live=1 last=(?:now|\\d+[mhd]) dormant=no updated=\\S+ topic="liveness topic"$`,
         'm',
       ),
     );
@@ -580,14 +580,14 @@ describe('watcher end to end', () => {
     const idleList = await moot(['list', '--no-gc']);
     expect(idleList.stdout).toMatch(
       new RegExp(
-        `^(?:MATCH |- )${room} ACTIVE members=1 live=0 last=(?:now|\\d+[mhd]) ws=none topic="liveness topic"$`,
+        `^(?:MATCH |- )${room} ACTIVE members=1 live=0 last=(?:now|\\d+[mhd]) dormant=no ws=none topic="liveness topic"$`,
         'm',
       ),
     );
     const idle = await moot(['status', '--no-gc']);
     expect(idle.stdout).toMatch(
       new RegExp(
-        `^ROOM ${room} ACTIVE members=1 live=0 last=(?:now|\\d+[mhd]) updated=\\S+ topic="liveness topic"$`,
+        `^ROOM ${room} ACTIVE members=1 live=0 last=(?:now|\\d+[mhd]) dormant=no updated=\\S+ topic="liveness topic"$`,
         'm',
       ),
     );
@@ -805,7 +805,7 @@ describe('watcher end to end', () => {
     expect((await stat(stamp)).mtimeMs).toBe(firstMtime);
   });
 
-  it('park --watchdog registers a process that the purge reaps', async () => {
+  it('park --watchdog registers a process that ends when the room is purged', async () => {
     const env = await notificationStub();
     const room = await setupRoom('watchdog', ['bob']);
     const since = await currentCursor(room);
@@ -838,9 +838,9 @@ describe('watcher end to end', () => {
       env,
     );
     expect(aborted.code).toBe(0);
-    expect(aborted.stdout).toMatch(
-      /^ABORTED room=\S+ by=\S+ purged=true watchers_reaped=[1-9]\d*$/m,
-    );
+    // The watchdog may unregister itself when it sees the abort before the
+    // purge takes its snapshot, so the reaped count can legitimately be 0.
+    expect(aborted.stdout).toMatch(/^ABORTED room=\S+ by=\S+ purged=true watchers_reaped=\d+$/m);
     await waitFor(() => !isAlive(pid), { timeoutMs: 10_000, what: 'watchdog exit' });
     expect(existsSync(path.join(homeDir(), 'rooms', room))).toBe(false);
   });

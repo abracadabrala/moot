@@ -1,6 +1,7 @@
 import { appendFile, lstat, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { RoomMeta, RoomState, Watcher } from '../types';
+import { newestRoomActivityMs } from './activity';
 import { isMootError, MootError } from './errors';
 import { Git } from './git';
 import { nowIso } from './ids';
@@ -8,7 +9,7 @@ import { withRoomLock } from './lock';
 import { historyPath, mootHome, roomDir, roomGitDir, roomsDir, sessionPath } from './paths';
 import { isPidAlive, procIdentity } from './proc';
 import { readRegistry, registryRemove } from './registry';
-import { assertAgentId, assertRoomId, listRoomIds, loadMeta, roomExists } from './room';
+import { assertAgentId, assertRoomId, listRoomIds, loadMeta, roomExists, saveMeta } from './room';
 import { deriveState } from './state';
 import { REFS } from './stream';
 import { parseCommit } from './trailers';
@@ -16,8 +17,9 @@ import { parseCommit } from './trailers';
 const ORPHAN_GRACE_MS = 60_000;
 const PURGE_POLL_MS = 200;
 const PURGE_GRACE_DEFAULT_MS = 8000;
-const GC_TTL_DEFAULT_MS = 172_800_000;
 const GC_SESSION_GRACE_DEFAULT_MS = 60_000;
+const DORMANT_IDLE_DEFAULT_MS = 1_800_000;
+const DORMANT_TTL_DEFAULT_MS = 604_800_000;
 const HISTORY_SUMMARY_CHARS = 200;
 
 function envMs(name: string, fallback: number): number {
@@ -235,11 +237,15 @@ function clampChars(text: string, max: number): string {
   return chars.length <= max ? text : chars.slice(0, max).join('');
 }
 
-function historyLine(meta: RoomMeta, state: RoomState, facts: ControlFacts): string {
-  const event = state.aborted ? 'ABORTED' : 'SEALED';
-  const summary = clampChars(facts.lastVerifySummary ?? '', HISTORY_SUMMARY_CHARS);
+function historyLine(
+  meta: RoomMeta,
+  event: 'SEALED' | 'ABORTED' | 'EXPIRED',
+  actor: string,
+  summaryText: string | null,
+): string {
+  const summary = clampChars(summaryText ?? '', HISTORY_SUMMARY_CHARS);
   // JSON.stringify keeps quotes, newlines and control characters inert.
-  return `${nowIso()} room=${meta.id} event=${event} by=${facts.actor} topic=${JSON.stringify(
+  return `${nowIso()} room=${meta.id} event=${event} by=${actor} topic=${JSON.stringify(
     meta.topic,
   )} summary=${JSON.stringify(summary)}`;
 }
@@ -288,7 +294,15 @@ export async function finalizePurge(
       if (state.status !== 'SEALED') return;
 
       if (current.archive || state.aborted) {
-        await appendHistory(historyLine(current, state, await lastControlFacts(git)));
+        const facts = await lastControlFacts(git);
+        await appendHistory(
+          historyLine(
+            current,
+            state.aborted ? 'ABORTED' : 'SEALED',
+            facts.actor,
+            facts.lastVerifySummary,
+          ),
+        );
       }
       // Index first, directory second: a half-purged room is never visible.
       await registryRemove(room);
@@ -301,8 +315,43 @@ export async function finalizePurge(
   return report;
 }
 
-/** Removes a non-SEALED zombie after its TTL. No history line is written. */
-async function purgeStaleRoom(room: string): Promise<void> {
+/**
+ * The session rule: every non-kicked member has a session file, and at least
+ * one recorded pid exists, so the sessions are the room's liveness. A room
+ * with no non-kicked member left is vacuously covered: nobody can act on it.
+ */
+function sessionRuleApplies(scan: SessionScan): boolean {
+  if (scan.members === 0) return true;
+  return scan.withSession === scan.members && scan.pids.size > 0;
+}
+
+/**
+ * The idle rule: liveness is unknown because a member has no session file, or
+ * because a session file holds no valid pid. Activity decides instead.
+ */
+function idleRuleApplies(scan: SessionScan): boolean {
+  if (scan.members === 0) return false;
+  return scan.withSession < scan.members || scan.pids.size === 0;
+}
+
+interface DormantWindows {
+  sessionGraceMs: number;
+  idleMs: number;
+}
+
+/**
+ * Marks a registered, awake, non-SEALED room dormant. The decision is made
+ * again under the room lock: a watcher that registered or a session that
+ * started since the first look keeps the room awake. A room that vanished is
+ * a no-op. Only the session rule clears the members, because only it proves
+ * every session is dead; the idle rule cannot know who is gone.
+ */
+async function markRoomDormant(
+  room: string,
+  rule: 'session' | 'idle',
+  windows: DormantWindows,
+): Promise<boolean> {
+  let marked = false;
   try {
     await withRoomLock(room, async () => {
       let meta: RoomMeta;
@@ -311,22 +360,90 @@ async function purgeStaleRoom(room: string): Promise<void> {
       } catch {
         return;
       }
-      // DESIGN 6: a watcher that registered since the first look blocks the removal.
+      if (meta.dormant_at !== null) return;
       if (liveWatchers(meta).length > 0) return;
-      await registryRemove(room);
-      await removeRoomDir(room);
+
+      const sessions = await scanSessions(room, meta);
+      if ([...sessions.pids].some((pid) => isPidAlive(pid))) return;
+
+      if (rule === 'session') {
+        if (!sessionRuleApplies(sessions)) return;
+        const newest = sessions.newestMtimeMs ?? 0;
+        if (Date.now() - newest < windows.sessionGraceMs) return;
+      } else {
+        if (!idleRuleApplies(sessions)) return;
+        const activity = await newestRoomActivityMs(room, new Git(roomGitDir(room)), meta);
+        if (Date.now() - activity < windows.idleMs) return;
+      }
+
+      meta.dormant_at = nowIso();
+      if (rule === 'session') {
+        // Those sessions can never return. Keeping their members would make a
+        // resumed room unable to gather the acknowledgements it needs to
+        // seal; the event stream keeps the history.
+        meta.members = {};
+        meta.parked = [];
+        meta.watchers = [];
+      }
+      await saveMeta(meta);
+      marked = true;
     });
   } catch (err) {
     if (!(isMootError(err) && err.code === 'ROOM_NOT_FOUND')) throw err;
   }
+  return marked;
 }
 
 /**
- * Collects zombies (DESIGN 6) and returns the ids it removed. A room with a
- * live watcher is never touched, whatever its age or state.
+ * Removes a dormant room once `dormant_at` is older than the retention. The
+ * expiry is re-checked under the room lock, and the history line is written
+ * before the registry entry disappears, so the record survives the purge.
  */
-export async function gcZombies(opts: { ttlMs?: number } = {}): Promise<string[]> {
-  const ttlMs = opts.ttlMs ?? envMs('MOOT_GC_TTL_MS', GC_TTL_DEFAULT_MS);
+async function purgeDormantRoom(room: string, retentionMs: number): Promise<boolean> {
+  let purged = false;
+  try {
+    await withRoomLock(room, async () => {
+      let meta: RoomMeta;
+      try {
+        meta = await loadMeta(room);
+      } catch {
+        return;
+      }
+      if (liveWatchers(meta).length > 0) return;
+      if (meta.dormant_at === null) return;
+      const dormantAt = Date.parse(meta.dormant_at);
+      if (Number.isNaN(dormantAt) || Date.now() - dormantAt <= retentionMs) return;
+
+      const git = new Git(roomGitDir(room));
+      let facts: ControlFacts = { lastVerifySummary: null, actor: 'engine' };
+      try {
+        facts = await lastControlFacts(git);
+      } catch {
+        // The room still expires; only the summary falls back to empty.
+      }
+      await appendHistory(historyLine(meta, 'EXPIRED', 'engine', facts.lastVerifySummary));
+      await registryRemove(room);
+      await removeRoomDir(room);
+      purged = true;
+    });
+  } catch (err) {
+    if (!(isMootError(err) && err.code === 'ROOM_NOT_FOUND')) throw err;
+  }
+  return purged;
+}
+
+/**
+ * Collects zombies (DESIGN 6) and returns the ids of the rooms it purged.
+ * A room with a live watcher is never touched, whatever its age or state.
+ * An awake room whose agents are all gone becomes dormant instead of being
+ * deleted; a dormant room is only purged by the retention.
+ */
+export async function gcZombies(): Promise<string[]> {
+  const windows: DormantWindows = {
+    sessionGraceMs: envMs('MOOT_GC_SESSION_GRACE_MS', GC_SESSION_GRACE_DEFAULT_MS),
+    idleMs: envMs('MOOT_DORMANT_IDLE_MS', DORMANT_IDLE_DEFAULT_MS),
+  };
+  const retentionMs = envMs('MOOT_DORMANT_TTL_MS', DORMANT_TTL_DEFAULT_MS);
   const removed = new Set<string>();
 
   const registry = await readRegistry();
@@ -386,27 +503,25 @@ export async function gcZombies(opts: { ttlMs?: number } = {}): Promise<string[]
       continue;
     }
 
-    // When every non-kicked member has a session file, those sessions decide
-    // the room's fate: a live pid keeps it, and dead pids collect it once the
-    // newest session file is older than the grace. A member without a session
-    // file (a CLI member, or a room predating sessions) keeps the 48 h rule.
-    const sessions = await scanSessions(id, meta);
-    const withoutSession = sessions.members - sessions.withSession;
-    if (sessions.pids.size > 0 && withoutSession === 0) {
-      if ([...sessions.pids].some((pid) => isPidAlive(pid))) continue;
-      const graceMs = envMs('MOOT_GC_SESSION_GRACE_MS', GC_SESSION_GRACE_DEFAULT_MS);
-      const newest = sessions.newestMtimeMs ?? 0;
-      if (Date.now() - newest >= graceMs) {
-        await purgeStaleRoom(id);
-        if (!(await roomExists(id))) removed.add(id);
-      }
+    if (meta.dormant_at !== null) {
+      if (await purgeDormantRoom(id, retentionMs)) removed.add(id);
       continue;
     }
 
-    const updated = Date.parse(meta.updated_at);
-    if (!Number.isNaN(updated) && Date.now() - updated > ttlMs) {
-      await purgeStaleRoom(id);
-      if (!(await roomExists(id))) removed.add(id);
+    const sessions = await scanSessions(id, meta);
+    if ([...sessions.pids].some((pid) => isPidAlive(pid))) continue;
+
+    if (sessionRuleApplies(sessions)) {
+      const newest = sessions.newestMtimeMs ?? 0;
+      if (Date.now() - newest < windows.sessionGraceMs) continue;
+      await markRoomDormant(id, 'session', windows);
+      continue;
+    }
+
+    if (idleRuleApplies(sessions)) {
+      const activity = await newestRoomActivityMs(id, git, meta);
+      if (Date.now() - activity < windows.idleMs) continue;
+      await markRoomDormant(id, 'idle', windows);
     }
   }
 

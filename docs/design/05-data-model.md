@@ -38,6 +38,7 @@ export interface RoomMeta {
   created_at: string;
   updated_at: string;
   sealed_at: string | null;
+  dormant_at: string | null;  // ISO time the room became dormant; null while awake
   members: Record<string, Member>;
   watchers: Watcher[];
   parked: Parked[];            // agents waiting for a writer-side OS notification; no process
@@ -99,7 +100,8 @@ export type CommandRun = (argv: string[], io: Io) => Promise<number>;
 ```
 `signal` aborts when stdout's reader goes away; only `watch` acts on it. `sessionPid` is the MCP
 server process: a command that resolves one room and an agent records it as that agent's session,
-and GC collects a room whose members' sessions have all ended.
+and GC can mark a room whose members' sessions have all ended dormant. A missing `dormant_at` in an
+older `meta.json` reads as `null`.
 
 export interface PeerLiveness { agent: string; state: 'active' | 'recent' | 'idle' | 'gone'; leaseAgeSec: number | null; watcher: boolean; }
 ```

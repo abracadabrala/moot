@@ -61,20 +61,22 @@ async function matchLine(candidate: Candidate): Promise<string> {
   const ws = entry.workspace === null ? 'none' : field(entry.workspace);
   const live = meta === null ? 0 : await liveWatcherCount(meta);
   const last = await lastLabel(candidate);
+  const dormant = meta !== null && meta.dormant_at !== null ? 'yes' : 'no';
   return (
     `${field(entry.id)} ${entry.status} members=${memberCount(meta)} live=${live} last=${last} ` +
-    `ws=${ws} topic="${field(entry.topic)}"`
+    `dormant=${dormant} ws=${ws} topic="${field(entry.topic)}"`
   );
 }
 
 export async function run(argv: string[], io: Io): Promise<number> {
-  const parsed = parseArgs(argv, ['gc']);
-  assertKnownOpts(parsed, ['workspace', 'q', 'agent', 'gc']);
+  const parsed = parseArgs(argv, ['dormant', 'gc']);
+  assertKnownOpts(parsed, ['workspace', 'q', 'dormant', 'agent', 'gc']);
   rejectUnexpectedPositional(parsed);
 
   const agent = resolveAgent(optString(parsed, 'agent'));
   const workspace = optString(parsed, 'workspace');
   const keyword = optString(parsed, 'q');
+  const includeDormant = optBool(parsed, 'dormant');
   const collect = optBool(parsed, 'gc', true);
 
   // Opportunistic GC (DESIGN 9). --no-gc exists for tests and for a caller who
@@ -90,6 +92,10 @@ export async function run(argv: string[], io: Io): Promise<number> {
     // entry still names the room, and members=0 is an honest answer.
     const meta = await loadMeta(entry.id).catch(() => null);
     const spec = meta?.spec ?? '';
+
+    // Dormant rooms stay out of the normal discovery path; --dormant brings
+    // them back so a human can resume an interrupted task by its description.
+    if (!includeDormant && meta !== null && meta.dormant_at !== null) continue;
 
     if (workspace !== undefined && !workspaceMatches(workspace, entry.workspace)) continue;
     const score =
