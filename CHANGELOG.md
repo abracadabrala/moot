@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- When an unfinished room is resumed, members nobody has heard from are dropped, so the room
+  can still be closed.
 - `moot list` matches rooms by shared terms instead of a raw substring and ranks the matches by
   the number of shared terms, then by the newest update; `moot list` and `moot status` print
   `live=` (live watchers) and `last=` (time since the newest room activity) on every room line.

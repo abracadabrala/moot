@@ -7,7 +7,7 @@ import {
   rejectUnexpectedPositional,
 } from '../args';
 import { MootError } from '../core/errors';
-import { gcZombies } from '../core/gc';
+import { dormantIdleMs, dropUnheardMembers, gcZombies } from '../core/gc';
 import { Git } from '../core/git';
 import { joinNext } from '../core/hints';
 import { newUlid, nowIso, short } from '../core/ids';
@@ -133,6 +133,9 @@ export async function run(argv: string[], io: Io): Promise<number> {
   const n = optInt(parsed, 'n') ?? DEFAULT_N;
   if (n < 1) usage('option --n expects a positive integer');
 
+  // recordSession wakes a dormant room under the lock before this join takes
+  // it; the state the join started in decides whether that wake prunes members.
+  const startedDormant = (await loadMeta(room)).dormant_at !== null;
   if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
 
   const git = new Git(roomGitDir(room));
@@ -152,9 +155,13 @@ export async function run(argv: string[], io: Io): Promise<number> {
       throw new MootError('ROOM_SEALED', `room ${room} is sealed`);
     }
 
-    // join is the only way into a dormant room whose session rule emptied the
-    // member list; it adds the joiner below and wakes the room here.
+    // join is the only way into a dormant room. When it wakes one, it keeps
+    // only the members the engine has heard from, so the resumed room can
+    // still gather the acknowledgements it needs to seal.
     let changed = false;
+    if (startedDormant) {
+      changed = await dropUnheardMembers(room, meta, dormantIdleMs());
+    }
     if (meta.dormant_at !== null) {
       meta.dormant_at = null;
       changed = true;

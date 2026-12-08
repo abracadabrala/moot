@@ -10600,6 +10600,9 @@ function envMs2(name, fallback) {
   const value = Number(raw);
   return Number.isFinite(value) && value >= 0 ? value : fallback;
 }
+function dormantIdleMs() {
+  return envMs2("MOOT_DORMANT_IDLE_MS", DORMANT_IDLE_DEFAULT_MS);
+}
 function sleep3(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -10623,6 +10626,7 @@ function liveWatchers(meta2) {
 }
 async function scanSessions(room, meta2) {
   const pids = /* @__PURE__ */ new Set();
+  const byAgent = /* @__PURE__ */ new Map();
   let newestMtimeMs = null;
   let members2 = 0;
   let withSession = 0;
@@ -10643,19 +10647,24 @@ async function scanSessions(room, meta2) {
       continue;
     }
     withSession += 1;
+    const mine = [];
     for (const line of raw.split(/\r?\n/)) {
       const text = line.trim();
       if (!/^\d+$/.test(text)) continue;
       const pid = Number(text);
-      if (Number.isSafeInteger(pid) && pid > 1) pids.add(pid);
+      if (Number.isSafeInteger(pid) && pid > 1) {
+        pids.add(pid);
+        mine.push(pid);
+      }
     }
+    byAgent.set(agent, mine);
     try {
       const mtimeMs = (await stat6(file)).mtimeMs;
       if (newestMtimeMs === null || mtimeMs > newestMtimeMs) newestMtimeMs = mtimeMs;
     } catch {
     }
   }
-  return { pids, newestMtimeMs, members: members2, withSession };
+  return { pids, byAgent, newestMtimeMs, members: members2, withSession };
 }
 async function removeRoomDir(id) {
   const dir = safeRoomDir(id);
@@ -10807,6 +10816,28 @@ function idleRuleApplies(scan) {
   if (scan.members === 0) return false;
   return scan.withSession < scan.members || scan.pids.size === 0;
 }
+async function dropUnheardMembers(room, meta2, idleMs) {
+  const liveWatcherAgents = new Set(liveWatchers(meta2).map((watcher) => watcher.agent));
+  const sessions = await scanSessions(room, meta2);
+  let changed = false;
+  for (const [agent, member] of Object.entries(meta2.members)) {
+    if (member.kicked) continue;
+    if (liveWatcherAgents.has(agent)) continue;
+    if ((sessions.byAgent.get(agent) ?? []).some((pid) => isPidAlive(pid))) continue;
+    let lease;
+    try {
+      lease = await leaseAgeSec(room, agent);
+    } catch {
+      lease = null;
+    }
+    if (lease !== null && lease * 1e3 < idleMs) continue;
+    delete meta2.members[agent];
+    meta2.parked = meta2.parked.filter((entry) => entry.agent !== agent);
+    meta2.watchers = meta2.watchers.filter((watcher) => watcher.agent !== agent);
+    changed = true;
+  }
+  return changed;
+}
 async function markRoomDormant(room, rule, windows) {
   let marked = false;
   try {
@@ -10877,7 +10908,7 @@ async function purgeDormantRoom(room, retentionMs) {
 async function gcZombies() {
   const windows = {
     sessionGraceMs: envMs2("MOOT_GC_SESSION_GRACE_MS", GC_SESSION_GRACE_DEFAULT_MS),
-    idleMs: envMs2("MOOT_DORMANT_IDLE_MS", DORMANT_IDLE_DEFAULT_MS)
+    idleMs: dormantIdleMs()
   };
   const retentionMs = envMs2("MOOT_DORMANT_TTL_MS", DORMANT_TTL_DEFAULT_MS);
   const removed = /* @__PURE__ */ new Set();
@@ -12209,6 +12240,7 @@ async function run6(argv, io2) {
   const force = optBool(parsed, "force");
   const n = optInt(parsed, "n") ?? DEFAULT_N;
   if (n < 1) usage3("option --n expects a positive integer");
+  const startedDormant = (await loadMeta(room)).dormant_at !== null;
   if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   const git = new Git(roomGitDir(room));
   const outcome = await withRoomLock(room, async () => {
@@ -12224,6 +12256,9 @@ async function run6(argv, io2) {
       throw new MootError("ROOM_SEALED", `room ${room} is sealed`);
     }
     let changed = false;
+    if (startedDormant) {
+      changed = await dropUnheardMembers(room, meta2, dormantIdleMs());
+    }
     if (meta2.dormant_at !== null) {
       meta2.dormant_at = null;
       changed = true;

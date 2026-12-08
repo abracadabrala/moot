@@ -9,7 +9,15 @@ import { withRoomLock } from './lock';
 import { historyPath, mootHome, roomDir, roomGitDir, roomsDir, sessionPath } from './paths';
 import { isPidAlive, procIdentity } from './proc';
 import { readRegistry, registryRemove } from './registry';
-import { assertAgentId, assertRoomId, listRoomIds, loadMeta, roomExists, saveMeta } from './room';
+import {
+  assertAgentId,
+  assertRoomId,
+  leaseAgeSec,
+  listRoomIds,
+  loadMeta,
+  roomExists,
+  saveMeta,
+} from './room';
 import { deriveState } from './state';
 import { REFS } from './stream';
 import { parseCommit } from './trailers';
@@ -27,6 +35,11 @@ function envMs(name: string, fallback: number): number {
   if (raw === undefined || raw.trim() === '') return fallback;
   const value = Number(raw);
   return Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+/** The idle window, read like every other GC window so callers agree. */
+export function dormantIdleMs(): number {
+  return envMs('MOOT_DORMANT_IDLE_MS', DORMANT_IDLE_DEFAULT_MS);
 }
 
 function sleep(ms: number): Promise<void> {
@@ -63,6 +76,8 @@ function liveWatchers(meta: RoomMeta): Watcher[] {
 interface SessionScan {
   /** Every valid pid (an integer greater than 1) in the members' session files. */
   pids: Set<number>;
+  /** Each member's own recorded pids, for a per-member liveness decision. */
+  byAgent: Map<string, number[]>;
   /** The newest mtime among the session files that exist, or null. */
   newestMtimeMs: number | null;
   /** Non-kicked members. */
@@ -78,6 +93,7 @@ interface SessionScan {
  */
 async function scanSessions(room: string, meta: RoomMeta): Promise<SessionScan> {
   const pids = new Set<number>();
+  const byAgent = new Map<string, number[]>();
   let newestMtimeMs: number | null = null;
   let members = 0;
   let withSession = 0;
@@ -99,12 +115,17 @@ async function scanSessions(room: string, meta: RoomMeta): Promise<SessionScan> 
       continue;
     }
     withSession += 1;
+    const mine: number[] = [];
     for (const line of raw.split(/\r?\n/)) {
       const text = line.trim();
       if (!/^\d+$/.test(text)) continue;
       const pid = Number(text);
-      if (Number.isSafeInteger(pid) && pid > 1) pids.add(pid);
+      if (Number.isSafeInteger(pid) && pid > 1) {
+        pids.add(pid);
+        mine.push(pid);
+      }
     }
+    byAgent.set(agent, mine);
     try {
       const mtimeMs = (await stat(file)).mtimeMs;
       if (newestMtimeMs === null || mtimeMs > newestMtimeMs) newestMtimeMs = mtimeMs;
@@ -113,7 +134,7 @@ async function scanSessions(room: string, meta: RoomMeta): Promise<SessionScan> 
     }
   }
 
-  return { pids, newestMtimeMs, members, withSession };
+  return { pids, byAgent, newestMtimeMs, members, withSession };
 }
 
 /**
@@ -334,6 +355,43 @@ function idleRuleApplies(scan: SessionScan): boolean {
   return scan.withSession < scan.members || scan.pids.size === 0;
 }
 
+/**
+ * Drops every non-kicked member nobody has heard from when a dormant room is
+ * woken: no live watcher (the GC keep rule), no live pid in its own session
+ * file, and no lease inside the idle window. Its `parked` and `watchers`
+ * entries go with it. The caller holds the room lock, saves `meta` when this
+ * returns true, and emits no event: the stream keeps the history.
+ */
+export async function dropUnheardMembers(
+  room: string,
+  meta: RoomMeta,
+  idleMs: number,
+): Promise<boolean> {
+  const liveWatcherAgents = new Set(liveWatchers(meta).map((watcher) => watcher.agent));
+  const sessions = await scanSessions(room, meta);
+  let changed = false;
+
+  for (const [agent, member] of Object.entries(meta.members)) {
+    if (member.kicked) continue;
+    if (liveWatcherAgents.has(agent)) continue;
+    if ((sessions.byAgent.get(agent) ?? []).some((pid) => isPidAlive(pid))) continue;
+    let lease: number | null;
+    try {
+      lease = await leaseAgeSec(room, agent);
+    } catch {
+      lease = null; // an invalid member key can never have been heard from
+    }
+    if (lease !== null && lease * 1000 < idleMs) continue;
+
+    delete meta.members[agent];
+    meta.parked = meta.parked.filter((entry) => entry.agent !== agent);
+    meta.watchers = meta.watchers.filter((watcher) => watcher.agent !== agent);
+    changed = true;
+  }
+
+  return changed;
+}
+
 interface DormantWindows {
   sessionGraceMs: number;
   idleMs: number;
@@ -441,7 +499,7 @@ async function purgeDormantRoom(room: string, retentionMs: number): Promise<bool
 export async function gcZombies(): Promise<string[]> {
   const windows: DormantWindows = {
     sessionGraceMs: envMs('MOOT_GC_SESSION_GRACE_MS', GC_SESSION_GRACE_DEFAULT_MS),
-    idleMs: envMs('MOOT_DORMANT_IDLE_MS', DORMANT_IDLE_DEFAULT_MS),
+    idleMs: dormantIdleMs(),
   };
   const retentionMs = envMs('MOOT_DORMANT_TTL_MS', DORMANT_TTL_DEFAULT_MS);
   const removed = new Set<string>();

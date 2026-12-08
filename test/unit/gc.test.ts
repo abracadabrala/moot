@@ -532,6 +532,131 @@ describe('recordSession', () => {
 });
 
 describe('waking a dormant room', () => {
+  /** An idle-dormant room whose only member, alice, has been silent for 120 s. */
+  async function idleDormantRoom(name: string): Promise<RoomMeta> {
+    const meta = await makeRoom(name);
+    await register(meta);
+    await setUpdated(meta, OLD);
+    await ageLeases(meta.id, new Date(Date.now() - 120_000));
+    await withEnv({ MOOT_DORMANT_IDLE_MS: '1000' }, () => gcZombies());
+    const dormant = await loadMeta(meta.id);
+    expect(dormant.dormant_at).not.toBeNull();
+    expect(Object.keys(dormant.members)).toEqual(['alice']);
+    return meta;
+  }
+
+  it('drops a member nobody has heard from when join wakes an idle-dormant room', async () => {
+    const meta = await idleDormantRoom('Idle Wake');
+    await setParked(meta.id, {
+      agent: 'alice',
+      since: null,
+      at: new Date().toISOString(),
+      clipboard: false,
+    });
+    await registerWatcher(meta.id, {
+      pid: await deadPid(),
+      agent: 'alice',
+      kind: 'watch',
+      started_at: OLD,
+      lstart: '',
+    });
+
+    await withEnv({ MOOT_DORMANT_IDLE_MS: '1000' }, async () => {
+      const lines = await commandLines(joinRun, ['--room', meta.id, '--agent', 'bob', '--no-gc']);
+      expect(lines[0]).toBe(`ROOM ${meta.id} ACTIVE`);
+      expect(lines.some((line) => line.startsWith('MEMBERS ') && line.includes('bob('))).toBe(true);
+      expect(lines.some((line) => line.includes('alice('))).toBe(false);
+    });
+
+    const after = await loadMeta(meta.id);
+    expect(after.dormant_at).toBeNull();
+    expect(Object.keys(after.members)).toEqual(['bob']);
+    expect(after.parked).toEqual([]);
+    expect(after.watchers).toEqual([]);
+  });
+
+  it('keeps a member whose lease is inside the idle window when the room is woken', async () => {
+    const meta = await idleDormantRoom('Idle Lease');
+    await touchLease(meta.id, 'alice');
+
+    await withEnv({ MOOT_DORMANT_IDLE_MS: '60000' }, async () => {
+      const lines = await commandLines(joinRun, ['--room', meta.id, '--agent', 'bob', '--no-gc']);
+      expect(lines[0]).toBe(`ROOM ${meta.id} ACTIVE`);
+    });
+
+    const after = await loadMeta(meta.id);
+    expect(after.dormant_at).toBeNull();
+    expect(Object.keys(after.members).sort()).toEqual(['alice', 'bob']);
+  });
+
+  it('keeps a member with a live watcher when the room is woken', async () => {
+    const meta = await idleDormantRoom('Idle Watcher');
+    await registerWatcher(meta.id, {
+      pid: process.pid,
+      agent: 'alice',
+      kind: 'watch',
+      started_at: OLD,
+      lstart: '',
+    });
+
+    await withEnv({ MOOT_DORMANT_IDLE_MS: '1000' }, async () => {
+      const lines = await commandLines(joinRun, ['--room', meta.id, '--agent', 'bob', '--no-gc']);
+      expect(lines[0]).toBe(`ROOM ${meta.id} ACTIVE`);
+    });
+
+    const after = await loadMeta(meta.id);
+    expect(after.dormant_at).toBeNull();
+    expect(Object.keys(after.members).sort()).toEqual(['alice', 'bob']);
+  });
+
+  it('lets a member who was dropped by the session rule join again', async () => {
+    const meta = await makeRoom('Session Rejoin');
+    await register(meta);
+    await recordSession(meta.id, 'alice', await deadPid());
+    await withSessionGrace('0', () => gcZombies());
+    expect((await loadMeta(meta.id)).members).toEqual({});
+
+    const lines = await commandLines(joinRun, ['--room', meta.id, '--agent', 'alice', '--no-gc']);
+    expect(lines[0]).toBe(`ROOM ${meta.id} ACTIVE`);
+
+    const after = await loadMeta(meta.id);
+    expect(after.dormant_at).toBeNull();
+    expect(Object.keys(after.members)).toEqual(['alice']);
+  });
+
+  it('leaves an awake room alone even when a member has a stale lease', async () => {
+    const meta = await makeRoom('Awake Stale');
+    await register(meta);
+    await ageLeases(meta.id, new Date(Date.now() - 120_000));
+
+    await withEnv({ MOOT_DORMANT_IDLE_MS: '1000' }, async () => {
+      const lines = await commandLines(joinRun, ['--room', meta.id, '--agent', 'bob', '--no-gc']);
+      expect(lines[0]).toBe(`ROOM ${meta.id} ACTIVE`);
+    });
+
+    const after = await loadMeta(meta.id);
+    expect(after.dormant_at).toBeNull();
+    expect(Object.keys(after.members).sort()).toEqual(['alice', 'bob']);
+  });
+
+  it('prunes when the MCP session hint wakes the room before the lock', async () => {
+    const meta = await idleDormantRoom('Idle Session Hint');
+
+    await withEnv({ MOOT_DORMANT_IDLE_MS: '1000' }, async () => {
+      const lines: string[] = [];
+      const code = await joinRun(['--room', meta.id, '--agent', 'bob', '--no-gc'], {
+        out: (line) => lines.push(line),
+        sessionPid: process.pid,
+      });
+      expect(code).toBe(0);
+      expect(lines[0]).toBe(`ROOM ${meta.id} ACTIVE`);
+    });
+
+    const after = await loadMeta(meta.id);
+    expect(after.dormant_at).toBeNull();
+    expect(Object.keys(after.members)).toEqual(['bob']);
+  });
+
   it('lets join into a dormant room whose member list was emptied and wakes it', async () => {
     const meta = await makeRoom('Wake Join');
     await register(meta);
