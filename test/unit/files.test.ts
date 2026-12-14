@@ -1,4 +1,12 @@
-import { mkdir, mkdtemp, readFile as readFs, rm, writeFile as writeFs } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile as readFs,
+  rm,
+  symlink,
+  utimes,
+  writeFile as writeFs,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -16,9 +24,9 @@ import {
 import { Git } from '../../src/core/git';
 import { short } from '../../src/core/ids';
 import { withRoomLock } from '../../src/core/lock';
-import { mootHome, roomDir, roomGitDir } from '../../src/core/paths';
+import { leasePath, mootHome, roomDir, roomGitDir } from '../../src/core/paths';
 import { registryAdd } from '../../src/core/registry';
-import { addMember, createRoom, loadMeta, saveMeta } from '../../src/core/room';
+import { addMember, createRoom, leaseAgeSec, loadMeta, saveMeta } from '../../src/core/room';
 import { signal } from '../../src/core/state';
 import { findEvent, REFS, readEvents, streamTip } from '../../src/core/stream';
 import type { Io } from '../../src/types';
@@ -798,5 +806,68 @@ describe('file command', () => {
 
     const missingRoom = await failure(run(['list', '--room', '20260101-nope'], collect().io));
     expect(missingRoom.code).toBe('ROOM_NOT_FOUND');
+  });
+
+  it('rejects symlink traversal and loops in exportFile', async () => {
+    const { room } = await newRoom('export-symlink');
+    await writeFile(room, 'alice', 'secret.txt', Buffer.from('hello'), {});
+
+    const linkHome = path.join(scratch, 'to-home');
+    await symlink(mootHome(), linkHome);
+    const multiLevel = path.join(linkHome, 'deep', 'nested', 'out.txt');
+    expect((await failure(exportFile(room, 'secret.txt', multiLevel))).code).toBe(
+      'EXPORT_FORBIDDEN',
+    );
+    expect((await failure(exportFile(room, 'secret.txt', multiLevel, { force: true }))).code).toBe(
+      'EXPORT_FORBIDDEN',
+    );
+
+    const dangling = path.join(scratch, 'dangling-room-link');
+    await symlink(path.join(roomDir(room), 'dangling-target.txt'), dangling);
+    expect((await failure(exportFile(room, 'secret.txt', dangling))).code).toBe('EXPORT_FORBIDDEN');
+    expect((await failure(exportFile(room, 'secret.txt', dangling, { force: true }))).code).toBe(
+      'EXPORT_FORBIDDEN',
+    );
+
+    const loopA = path.join(scratch, 'loop-a');
+    const loopB = path.join(scratch, 'loop-b');
+    await symlink(loopB, loopA);
+    await symlink(loopA, loopB);
+    expect((await failure(exportFile(room, 'secret.txt', loopA, { force: true }))).code).toBe(
+      'EXPORT_FORBIDDEN',
+    );
+  });
+
+  it('rejects dot and case-variant .git path segments in writeFile', async () => {
+    const { room } = await newRoom('bad-segments');
+    expect(
+      (await failure(writeFile(room, 'alice', 'dir/./a.txt', Buffer.from('x'), {}))).code,
+    ).toBe('BAD_PATH');
+    expect(
+      (await failure(writeFile(room, 'alice', '.GIT/config', Buffer.from('x'), {}))).code,
+    ).toBe('BAD_PATH');
+  });
+
+  it('refreshes lease timestamps on writeFile and both mergePr paths', async () => {
+    const { room: fresh } = await newRoom('lease-fresh');
+    const past = new Date(Date.now() - 120_000);
+    await writeFile(fresh, 'alice', 'a.txt', Buffer.from('v1'), { pr: 'first' });
+    await utimes(leasePath(fresh, 'alice'), past, past);
+    expect((await leaseAgeSec(fresh, 'alice')) ?? 0).toBeGreaterThanOrEqual(100);
+    await mergePr(fresh, 'alice', 'first');
+    expect((await leaseAgeSec(fresh, 'alice')) ?? 999).toBeLessThanOrEqual(5);
+
+    const { room } = await newRoom('lease-write');
+    await writeFile(room, 'alice', 'main.txt', Buffer.from('m1'), {});
+    await utimes(leasePath(room, 'alice'), past, past);
+    expect((await leaseAgeSec(room, 'alice')) ?? 0).toBeGreaterThanOrEqual(100);
+    await writeFile(room, 'alice', 'main.txt', Buffer.from('m2'), {});
+    expect((await leaseAgeSec(room, 'alice')) ?? 999).toBeLessThanOrEqual(5);
+
+    await writeFile(room, 'alice', 'feature.txt', Buffer.from('f1'), { pr: 'second' });
+    await utimes(leasePath(room, 'alice'), past, past);
+    expect((await leaseAgeSec(room, 'alice')) ?? 0).toBeGreaterThanOrEqual(100);
+    await mergePr(room, 'alice', 'second');
+    expect((await leaseAgeSec(room, 'alice')) ?? 999).toBeLessThanOrEqual(5);
   });
 });

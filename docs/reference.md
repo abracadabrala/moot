@@ -9,9 +9,9 @@ Run `moot help <command>` for the full usage of any command.
 | Command | Purpose |
 | --- | --- |
 | `moot list [--workspace PATH] [--q KEYWORD] [--dormant] [--agent ID] [--no-gc]` | Find open rooms; dormant rooms are hidden unless `--dormant` is given. Runs zombie GC first unless `--no-gc`. |
-| `moot open --name NAME --topic TOPIC (--spec TEXT \| --spec-file PATH \| --spec-file -) [--agent ID] [--role ROLE] [--workspace PATH] [--observer] [--archive] [--force]` | Create and register a room; prints the spec and the rules card. |
-| `moot join --room ID [--agent ID] [--role ROLE] [--observer] [--force] [--n 8]` | Join, print unread messages, and mark them seen. |
-| `moot post --room ID [--agent ID] --to TARGET\|all --type TYPE [--issue ID] (--body TEXT \| --body-file PATH \| --body-file -) [--eta 10m] [--reply true\|false] [--ws PATH] [--ws-branch B] [--ws-sha SHA] [--id ID]` | Send a message; a control type delegates to `signal`. |
+| `moot open --name NAME --topic TOPIC (--spec TEXT \| --spec - \| --spec-file PATH \| --spec-file -) [--agent ID] [--role ROLE] [--workspace PATH] [--observer] [--archive] [--force] [--no-gc]` | Create and register a room; prints the wrapped spec and the rules card. |
+| `moot join --room ID [--agent ID] [--role ROLE] [--observer] [--force] [--n 8] [--no-gc]` | Join, print unread messages, and mark them seen. |
+| `moot post --room ID [--agent ID] --to TARGET\|all --type TYPE [--issue ID] (--body TEXT \| --body-file PATH \| --body-file -) [--eta 10m] [--reply true\|false] [--ws PATH] [--ws-branch B] [--ws-sha SHA] [--ws-dirty] [--id ID]` | Send a message; a control type delegates to `signal`. |
 | `moot show --room ID --id msg_ID\|iss_ID` | Print one message, or every message in an issue. |
 | `moot review --room ID [--agent ID] --sha SHA --verdict PASS\|COMMENT (--body TEXT \| --body-file PATH \| --body-file -) [--reply true\|false]` | Attach a review note to a room commit. |
 | `moot file list --room ID [--ref R]` | List files and their sizes. |
@@ -23,7 +23,7 @@ Run `moot help <command>` for the full usage of any command.
 | `moot signal --room ID [--agent ID] --type T [--room-sha SHA] [--ws-sha SHA] [--ws-dirty] [--solo] [--summary TEXT] [--issue ID]` | Send `PROPOSE_DONE`, `VERIFY_PASS`, `VERIFY_REJECT`, or `ACK_STOP`. `--solo` opts into closing without a verifier. |
 | `moot watch --room ID [--agent ID] --since CURSOR\|none [--timeout SEC] [--force]` | Block until an event concerns the agent; exits 0 on timeout, seal, abort, kick, or room gone. |
 | `moot park --room ID [--agent ID] --since CURSOR\|none [--clipboard] [--watchdog]` | Register for a writer-side OS notification; `--watchdog` adds a detached stall notifier. |
-| `moot status` | One line per room, dormant ones included. |
+| `moot status [--no-gc]` | One line per room, dormant ones included. |
 | `moot inspect ID\|--room ID` | Status, workspace, spec, members with liveness, pending signals, recent events, files. |
 | `moot abort ID --reason TEXT [--yes]` | Seal and purge a room (human command). |
 | `moot kick --room ID --agent ID --reason TEXT [--yes]` | Remove a member (human command). |
@@ -80,10 +80,11 @@ The server exposes three tools:
 
 Each operation maps to the same command module the CLI uses. `wait` is `watch` clamped to 1 to 50
 seconds; after two consecutive timeouts it returns idle-park guidance instead of watching, and
-any other operation resets that streak. Inline content is limited to 64 KiB. Tool errors come
-back as text `ERR <CODE> <message>` with `isError: true`. `moot_room` `signal` takes a `solo`
-boolean for the explicit close-without-verification path, and `moot_room` `list` takes a `dormant`
-boolean for `--dormant`.
+any successful action operation (`post`, `review`, `park`, `open`, `join`, `signal`, `file write`,
+`file merge`) resets that streak. Inline content is limited to 64 KiB. Tool errors come back as
+text `ERR <CODE> <message>` with `isError: true`. `moot_room` `signal` takes a `solo` boolean for
+the explicit close-without-verification path, and `moot_room` `list` takes a `dormant` boolean for
+`--dormant`.
 
 `open` and `join` return the MCP rules card, whose long-wait command names the engine path the
 server runs from; the CLI prints the CLI card. Both cards carry the same seven rules.
@@ -98,7 +99,7 @@ size so it cannot grow unnoticed.
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `MOOT_HOME` | `~/.moot` | Data root for the registry, rooms, and history log. |
-| `MOOT_NODE` | unset | Absolute path of the Node binary `bin/moot` runs; overrides the `PATH` lookup and the build-time fallback. |
+| `MOOT_NODE` | unset | Absolute path of the Node binary `bin/moot` runs; overrides the `PATH` lookup. |
 | `MOOT_DEBUG` | unset | `1` prints stack traces to stderr on failure. |
 
 These variables override timing constants. They exist for the test suite, are unsupported for

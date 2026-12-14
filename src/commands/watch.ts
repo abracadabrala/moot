@@ -9,9 +9,10 @@ import {
 import { isMootError, MootError } from '../core/errors';
 import { eventNext, timeoutNext } from '../core/hints';
 import { short } from '../core/ids';
+import { markSeen } from '../core/messages';
 import { registryRequire } from '../core/registry';
 import { escapeUntrusted, formatAge, renderEvents, renderPeers } from '../core/render';
-import { recordSession } from '../core/room';
+import { isMember, loadMeta, recordSession } from '../core/room';
 import { resolveAgent } from '../core/state';
 import { watch } from '../core/watcher';
 import type { Io } from '../types';
@@ -43,7 +44,20 @@ export async function run(argv: string[], io: Io): Promise<number> {
     throw err;
   }
 
-  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
+  if (io.sessionPid !== undefined) {
+    try {
+      const meta = await loadMeta(room);
+      if (isMember(meta, agent) && !meta.members[agent].kicked) {
+        await recordSession(room, agent, io.sessionPid, { wake: false });
+      }
+    } catch (err) {
+      if (isMootError(err) && err.code === 'ROOM_NOT_FOUND') {
+        io.out(`MOOT_ROOM_GONE room=${room}`);
+        return 0;
+      }
+      throw err;
+    }
+  }
 
   let result: Awaited<ReturnType<typeof watch>>;
   try {
@@ -59,12 +73,18 @@ export async function run(argv: string[], io: Io): Promise<number> {
   const cursor = short(result.cursor);
   switch (result.reason) {
     case 'EVENT': {
+      const deliveredMsgIds = result.events
+        .filter((event) => event.kind === 'msg')
+        .map((event) => event.id);
+      if (deliveredMsgIds.length > 0) {
+        await markSeen(room, agent, deliveredMsgIds).catch(() => {});
+      }
       io.out(`MOOT_EVENT room=${room} cursor=${cursor} status=${result.status}`);
       const lines = renderEvents(
         result.events,
         result.bodies,
         { maxBodyChars: 2000, maxTotalChars: 8000 },
-        { room, superseded: result.superseded },
+        { room, superseded: result.superseded, mcp: io.mcp !== undefined },
       );
       for (const line of lines) io.out(line);
       if (result.omitted > 0) {

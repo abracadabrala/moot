@@ -7,6 +7,7 @@ import {
 } from '../args';
 import { MootError } from '../core/errors';
 import { finalizePurge } from '../core/gc';
+import { nowIso } from '../core/ids';
 import { notifyParked } from '../core/notify';
 import { registryRequire, registryUpdate } from '../core/registry';
 import { roomExists } from '../core/room';
@@ -31,10 +32,13 @@ export async function run(argv: string[], io: Io): Promise<number> {
   const by = resolveAgent();
   const result = await abortRoom(room, by, reason);
 
-  await registryUpdate(room, { status: result.status }).catch(() => undefined);
+  await registryUpdate(room, { status: result.status, updated_at: nowIso() }).catch(
+    () => undefined,
+  );
   await notifyParked(room, result.events);
   const purge = await finalizePurge(room);
   const purged = !(await roomExists(room));
-  io.out(`ABORTED room=${room} by=${by} purged=${purged} watchers_reaped=${purge.reaped.length}`);
+  const totalReaped = purge.reaped.length + purge.terminated.length;
+  io.out(`ABORTED room=${room} by=${by} purged=${purged} watchers_reaped=${totalReaped}`);
   return 0;
 }

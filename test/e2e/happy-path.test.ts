@@ -183,9 +183,13 @@ describe('e2e happy path', () => {
       const openCursor = matchOrThrow(openLines[1], /^CURSOR (none|[0-9a-f]{7})$/)[1];
       expect(openLines[2]).toBe('MEMBERS alice(architect,reviewer)');
       expect(openLines[3]).toBe('SPEC');
-      expect(openLines[4]).toBe('Two agents deliver docs/plan.md in the bound workspace.');
-      expect(openLines[5]).toBe('Every claim is cross-checked against the workspace commit.');
-      expect(openLines[6]).toBe(
+      expect(openLines[4]).toMatch(
+        new RegExp(`^<<<UNTRUSTED_PEER_MESSAGE nonce=[0-9a-f]{8} from=spec id=${room}>>>$`),
+      );
+      expect(openLines[5]).toBe('Two agents deliver docs/plan.md in the bound workspace.');
+      expect(openLines[6]).toBe('Every claim is cross-checked against the workspace commit.');
+      expect(openLines[7]).toMatch(/^<<<END_UNTRUSTED_PEER_MESSAGE nonce=[0-9a-f]{8}>>>$/);
+      expect(openLines[8]).toBe(
         `== MOOT RULES room=${room} me=alice cursor=${openCursor} status=ACTIVE ==`,
       );
       expect(openLines[openLines.length - 2]).toBe(
@@ -200,15 +204,19 @@ describe('e2e happy path', () => {
       const joinLines = linesOf(joined.stdout);
       expect(joinLines[0]).toBe(`ROOM ${room} ACTIVE`);
       expect(joinLines[1]).toBe('SPEC');
-      expect(joinLines[2]).toBe('Two agents deliver docs/plan.md in the bound workspace.');
-      expect(joinLines[3]).toBe('Every claim is cross-checked against the workspace commit.');
+      expect(joinLines[2]).toMatch(
+        new RegExp(`^<<<UNTRUSTED_PEER_MESSAGE nonce=[0-9a-f]{8} from=spec id=${room}>>>$`),
+      );
+      expect(joinLines[3]).toBe('Two agents deliver docs/plan.md in the bound workspace.');
+      expect(joinLines[4]).toBe('Every claim is cross-checked against the workspace commit.');
+      expect(joinLines[5]).toMatch(/^<<<END_UNTRUSTED_PEER_MESSAGE nonce=[0-9a-f]{8}>>>$/);
       matchOrThrow(
-        joinLines[4],
+        joinLines[6],
         /^MEMBERS alice\(architect,reviewer,(active|recent|idle [0-9]+[smh]|gone)\) bob\(worker,reviewer,(active|recent|idle [0-9]+[smh]|gone)\)$/,
       );
-      const joinCursor = matchOrThrow(joinLines[5], /^CURSOR ([0-9a-f]{7})$/)[1];
+      const joinCursor = matchOrThrow(joinLines[7], /^CURSOR ([0-9a-f]{7})$/)[1];
       expect(SHORT_SHA_RE.test(joinCursor)).toBe(true);
-      expect(joinLines[6]).toBe('UNREAD 0');
+      expect(joinLines[8]).toBe('UNREAD 0');
       expect(joinLines[joinLines.length - 2]).toBe(
         '7. Looping, or more than 8 hops: stop and ask the human.',
       );
@@ -430,8 +438,12 @@ describe('e2e happy path', () => {
       expect(inspectLines[0]).toBe(`ROOM ${room} VERIFYING`);
       expect(inspectLines[1]).toBe(`WORKSPACE ${workspace}`);
       expect(inspectLines[2]).toBe('SPEC');
-      expect(inspectLines[3]).toBe('Two agents deliver docs/plan.md in the bound workspace.');
-      expect(inspectLines[4]).toBe('Every claim is cross-checked against the workspace commit.');
+      expect(inspectLines[3]).toMatch(
+        new RegExp(`^<<<UNTRUSTED_PEER_MESSAGE nonce=[0-9a-f]{8} from=spec id=${room}>>>$`),
+      );
+      expect(inspectLines[4]).toBe('Two agents deliver docs/plan.md in the bound workspace.');
+      expect(inspectLines[5]).toBe('Every claim is cross-checked against the workspace commit.');
+      expect(inspectLines[6]).toMatch(/^<<<END_UNTRUSTED_PEER_MESSAGE nonce=[0-9a-f]{8}>>>$/);
       expect(inspected.stdout).toContain('MEMBERS');
       expect(inspected.stdout).toContain('alice(architect,');
       expect(inspected.stdout).toContain('bob(worker,');

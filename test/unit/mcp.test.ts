@@ -443,7 +443,7 @@ describe('mcp server', () => {
     );
     expect(proposed).toContain('SIGNAL PROPOSE_DONE');
     expect(proposed).toContain('status=VERIFYING');
-    expect(proposed).toContain(' --ws-dirty');
+    expect(proposed).toContain('ws_dirty=true');
   });
 
   it('returns tool errors as ERR lines with isError', async () => {
@@ -548,12 +548,63 @@ describe('mcp server', () => {
     expect(third.isError).toBe(true);
     expect(text(third)).toMatch(/^ERR IDLE_PARK_REQUIRED /);
 
-    // Any non-wait operation resets the streak, so the next wait watches again.
+    // Read-only and failing calls do not reset the idle streak.
     expectOk(await mcp().call('moot_room', { op: 'list', room, agent: 'bob' }));
+    const blockedAfterList = await mcp().call('moot_msg', {
+      op: 'wait',
+      room,
+      agent: 'bob',
+      timeout: 1,
+    });
+    expect(blockedAfterList.isError).toBe(true);
+    expect(text(blockedAfterList)).toMatch(/^ERR IDLE_PARK_REQUIRED /);
+
+    const failedPost = await mcp().call('moot_msg', {
+      op: 'post',
+      room,
+      agent: 'bob',
+      to: 'all',
+      type: 'info',
+    });
+    expect(failedPost.isError).toBe(true);
+    const blockedAfterError = await mcp().call('moot_msg', {
+      op: 'wait',
+      room,
+      agent: 'bob',
+      timeout: 1,
+    });
+    expect(blockedAfterError.isError).toBe(true);
+    expect(text(blockedAfterError)).toMatch(/^ERR IDLE_PARK_REQUIRED /);
+
+    // A successful action operation (or park) resets the streak.
+    expectOk(await mcp().call('moot_msg', { op: 'park', room, agent: 'bob' }));
     const afterReset = expectOk(
       await mcp().call('moot_msg', { op: 'wait', room, agent: 'bob', timeout: 1 }),
     );
     expect(afterReset).toContain('MOOT_IDLE_TIMEOUT');
+  });
+
+  it('rejects moot_file write when both content and from are given', async () => {
+    const opened = expectOk(
+      await mcp().call('moot_room', {
+        op: 'open',
+        name: 'mcp-both-content-from',
+        topic: 'conflict',
+        spec: 'Reject content and from together.',
+        agent: 'alice',
+      }),
+    );
+    const room = roomIdOf(opened);
+    const res = await mcp().call('moot_file', {
+      op: 'write',
+      room,
+      agent: 'alice',
+      path: 'a.txt',
+      content: 'inline',
+      from: '/tmp/some-file',
+    });
+    expect(res.isError).toBe(true);
+    expect(text(res)).toMatch(/^ERR USAGE /);
   });
 
   it('keeps stdout protocol-only across a tool round trip', async () => {

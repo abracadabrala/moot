@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { ParsedArgs } from '../args';
 import {
@@ -17,11 +16,15 @@ import { CONTROL_TYPES, postMessage } from '../core/messages';
 import { notifyParked } from '../core/notify';
 import { roomGitDir } from '../core/paths';
 import { registryRequire } from '../core/registry';
-import { recordSession } from '../core/room';
+import { clearParked, recordSession } from '../core/room';
 import { resolveAgent, signal } from '../core/state';
 import { streamTip } from '../core/stream';
 import type { Io } from '../types';
+import { readFileBounded, readStdinBounded } from './_input';
 import { finishSignal } from './signal';
+
+const MAX_BODY_CHARS = 16_000;
+const MAX_BODY_BYTES = MAX_BODY_CHARS * 4;
 
 const OPTIONS = [
   'room',
@@ -66,20 +69,6 @@ interface WorkspaceCoordinates {
   branch: string;
 }
 
-async function readStdin(): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
-  return Buffer.concat(chunks).toString('utf8');
-}
-
-async function readBodyFile(file: string): Promise<string> {
-  try {
-    return await readFile(file, 'utf8');
-  } catch {
-    throw new MootError('FILE_NOT_FOUND', `cannot read ${file}`);
-  }
-}
-
 async function readBody(parsed: ParsedArgs): Promise<string> {
   const inline = optString(parsed, 'body');
   const file = optString(parsed, 'body-file');
@@ -89,12 +78,19 @@ async function readBody(parsed: ParsedArgs): Promise<string> {
   if (inline !== undefined && file !== undefined) {
     throw new MootError('USAGE', '--body and --body-file are mutually exclusive');
   }
+  const limit = {
+    maxBytes: MAX_BODY_BYTES,
+    errorCode: 'BODY_TOO_LARGE' as const,
+    errorMessage: `message body must be 1..${MAX_BODY_CHARS} characters`,
+  };
   if (file === undefined) {
     if (inline === undefined) return '';
-    return inline === '-' ? readStdin() : inline;
+    return inline === '-' ? (await readStdinBounded(limit)).toString('utf8') : inline;
   }
-  if (file === '-') return readStdin();
-  return readBodyFile(file);
+  if (file === '-') return (await readStdinBounded(limit)).toString('utf8');
+  return (
+    await readFileBounded(file, { ...limit, notFoundMessage: `cannot read ${file}` })
+  ).toString('utf8');
 }
 
 function requireOpt(parsed: ParsedArgs, key: string): string {
@@ -183,7 +179,6 @@ export async function run(argv: string[], io: Io): Promise<number> {
   const id = optString(parsed, 'id');
 
   await registryRequire(room);
-  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
 
   const control = isControlType(type);
   const to = optString(parsed, 'to');
@@ -210,6 +205,10 @@ export async function run(argv: string[], io: Io): Promise<number> {
       wsDirty: optBool(parsed, 'ws-dirty'),
       wsTarget: workspace?.dir,
     });
+    if (!result.sealed) {
+      await clearParked(room, agent).catch(() => {});
+      if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
+    }
     await finishSignal(room, result, io);
     return 0;
   }
@@ -228,6 +227,8 @@ export async function run(argv: string[], io: Io): Promise<number> {
     wsBranch,
     wsSha,
   });
+  await clearParked(room, agent).catch(() => {});
+  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
   await notifyParked(room, [result.event]);
 
   // The cursor is the stream commit carrying this write, so a watcher started

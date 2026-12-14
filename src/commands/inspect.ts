@@ -6,12 +6,13 @@ import { short } from '../core/ids';
 import { roomGitDir } from '../core/paths';
 import { isPidAlive, procIdentity } from '../core/proc';
 import { registryRequire } from '../core/registry';
-import { escapeUntrusted, formatAge, renderEvents } from '../core/render';
-import { leaseAgeSec, loadMeta, recordSession } from '../core/room';
+import { escapeUntrusted, formatAge, newNonce, renderEvents, wrapUntrusted } from '../core/render';
+import { isMember, leaseAgeSec, loadMeta, recordSession } from '../core/room';
 import { deriveState, requiredAcks, requiredVerifiers, resolveAgent } from '../core/state';
 import { readEvents } from '../core/stream';
 import type { Io, RoomMeta } from '../types';
 
+const NONCE = newNonce();
 const RECENT_EVENTS = 10;
 const RECENT_LEASE_SEC = 90;
 
@@ -69,15 +70,19 @@ export async function run(argv: string[], io: Io): Promise<number> {
 
   const agent = resolveAgent(optString(parsed, 'agent'));
   await registryRequire(id);
-  if (io.sessionPid !== undefined) await recordSession(id, agent, io.sessionPid);
   const meta = await loadMeta(id);
+  if (io.sessionPid !== undefined && isMember(meta, agent)) {
+    await recordSession(id, agent, io.sessionPid, { wake: false });
+  }
   const git = new Git(roomGitDir(id));
   const state = await deriveState(git, meta);
 
   io.out(`ROOM ${meta.id} ${state.status}`);
   io.out(`WORKSPACE ${meta.workspace === null ? 'none' : oneLine(meta.workspace)}`);
   io.out('SPEC');
-  for (const line of escapeUntrusted(meta.spec).split(/\r\n|\n|\r/)) io.out(line);
+  for (const line of wrapUntrusted('MESSAGE', { from: 'spec', id: meta.id }, meta.spec, NONCE)) {
+    io.out(line);
+  }
 
   io.out('MEMBERS');
   const agents = Object.keys(meta.members).sort();
@@ -99,7 +104,10 @@ export async function run(argv: string[], io: Io): Promise<number> {
   const needVerify = requiredVerifiers(meta, state).filter(
     (agent) => !(state.verify?.passes.includes(agent) ?? false),
   );
-  const needAck = requiredAcks(meta).filter((agent) => !state.acks.includes(agent));
+  const needAck =
+    state.status === 'CLOSING'
+      ? requiredAcks(meta).filter((agent) => !state.acks.includes(agent))
+      : [];
   io.out(`NEED_VERIFY ${needVerify.length === 0 ? 'none' : needVerify.join(' ')}`);
   io.out(`NEED_ACK ${needAck.length === 0 ? 'none' : needAck.join(' ')}`);
 
@@ -110,7 +118,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
     recent,
     new Map<string, string>(),
     { maxBodyChars: 0, maxTotalChars: 20_000 },
-    { room: id, maxHops: meta.max_hops },
+    { room: id, maxHops: meta.max_hops, mcp: io.mcp !== undefined },
   )) {
     io.out(line);
   }

@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import * as notifyCmd from './commands/_notify';
 import * as abortCmd from './commands/abort';
 import * as fileCmd from './commands/file';
@@ -18,6 +17,7 @@ import * as statusCmd from './commands/status';
 import * as watchCmd from './commands/watch';
 import * as whoamiCmd from './commands/whoami';
 import { classifyStdoutError, isMootError } from './core/errors';
+import { readPackageVersion } from './core/version';
 import type { CommandRun, Io } from './types';
 
 const COMMANDS: Record<string, CommandRun> = {
@@ -141,27 +141,18 @@ const COMMAND_HELP: Record<string, string[]> = {
   help: ['USAGE moot help [command]'],
 };
 
-function readVersion(): string {
-  for (const relative of ['../package.json', '../../package.json', '../../../package.json']) {
-    try {
-      const raw = readFileSync(new URL(relative, import.meta.url), 'utf8');
-      const parsed: unknown = JSON.parse(raw);
-      if (typeof parsed === 'object' && parsed !== null && 'version' in parsed) {
-        const version = (parsed as { version: unknown }).version;
-        if (typeof version === 'string' && version !== '') return version;
-      }
-    } catch {
-      // try the next location; the bundle and the shipped engine sit at
-      // different depths
-    }
-  }
-  return '0.0.0';
-}
-
-const VERSION = readVersion();
+const VERSION = readPackageVersion();
 
 function isCommand(name: string): boolean {
   return Object.hasOwn(COMMANDS, name);
+}
+
+function wantsCommandHelp(args: string[]): boolean {
+  for (const arg of args) {
+    if (arg === '--') return false;
+    if (arg === '--help') return true;
+  }
+  return false;
 }
 
 function printGeneralHelp(io: Io): void {
@@ -226,7 +217,7 @@ async function main(argv: string[], io: Io): Promise<number> {
     return 2;
   }
 
-  if (rest.includes('--help')) {
+  if (wantsCommandHelp(rest)) {
     printCommandHelp(io, name);
     return 0;
   }

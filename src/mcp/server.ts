@@ -1,6 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -29,9 +28,11 @@ import * as signalCmd from '../commands/signal';
 import * as watchCmd from '../commands/watch';
 import { isMootError, MootError } from '../core/errors';
 import { FILE_LIMITS } from '../core/files';
+import { withRoomLock } from '../core/lock';
 import { waitStreakPath } from '../core/paths';
-import { assertRoomId, roomExists } from '../core/room';
+import { assertAgentId, assertRoomId } from '../core/room';
 import { resolveAgent } from '../core/state';
+import { readPackageVersion } from '../core/version';
 import type { Io } from '../types';
 
 const S_STRING = { type: 'string' };
@@ -324,8 +325,15 @@ function ensureInline(value: string, code: 'BODY_TOO_LARGE' | 'FILE_TOO_LARGE'):
 
 const WAIT_STREAK_LIMIT = 2;
 
+const RESETS_WAIT_STREAK: Record<string, ReadonlySet<string>> = {
+  moot_room: new Set(['open', 'join', 'signal']),
+  moot_msg: new Set(['post', 'review', 'park']),
+  moot_file: new Set(['write', 'merge']),
+};
+
 async function readWaitStreak(room: string, agent: string): Promise<number> {
   assertRoomId(room);
+  assertAgentId(agent);
   try {
     const raw = await readFile(waitStreakPath(room, agent), 'utf8');
     const count = Number.parseInt(raw.trim(), 10);
@@ -338,10 +346,22 @@ async function readWaitStreak(room: string, agent: string): Promise<number> {
 async function writeWaitStreak(room: string, agent: string, count: number): Promise<void> {
   try {
     assertRoomId(room);
-    if (!(await roomExists(room))) return;
-    const target = waitStreakPath(room, agent);
-    await mkdir(path.dirname(target), { recursive: true });
-    await writeFile(target, `${count}\n`, 'utf8');
+    assertAgentId(agent);
+    await withRoomLock(room, async () => {
+      const target = waitStreakPath(room, agent);
+      await mkdir(path.dirname(target), { recursive: true });
+      const tmp = path.join(
+        path.dirname(target),
+        `.${path.basename(target)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`,
+      );
+      try {
+        await writeFile(tmp, `${count}\n`, 'utf8');
+        await rename(tmp, target);
+      } catch (err) {
+        await rm(tmp, { force: true });
+        throw err;
+      }
+    });
   } catch {
     // The streak is an optimisation; a purged room must not fail a wait.
   }
@@ -350,13 +370,16 @@ async function writeWaitStreak(room: string, agent: string, count: number): Prom
 async function clearWaitStreak(room: string, agent: string): Promise<void> {
   try {
     assertRoomId(room);
-    await rm(waitStreakPath(room, agent), { force: true });
+    assertAgentId(agent);
+    await withRoomLock(room, async () => {
+      await rm(waitStreakPath(room, agent), { force: true });
+    });
   } catch {
     // Likewise: an invalid or vanished room is reported by the operation itself.
   }
 }
 
-/** Any operation other than `wait` resets the idle streak (DESIGN 10). */
+/** A successful non-readonly operation or `park` resets the idle streak (DESIGN 10). */
 async function resetWaitStreak(fields: Fields, defaultAgent: string): Promise<void> {
   const room = fields.room;
   if (typeof room !== 'string') return;
@@ -551,6 +574,9 @@ async function runFile(fields: Fields, io: Io, defaultAgent: string): Promise<nu
       pushString(argv, 'pr', optionalString(fields, 'pr'));
       const content = optionalString(fields, 'content');
       const from = optionalString(fields, 'from');
+      if (content !== undefined && from !== undefined) {
+        throw new MootError('USAGE', 'use only one of content and from');
+      }
       if (content !== undefined) {
         ensureInline(content, 'FILE_TOO_LARGE');
         if (needsFile(content)) {
@@ -626,11 +652,13 @@ async function callTool(
 ): Promise<CallToolResult> {
   const fields = asFields(argumentsValue);
   const op = typeof fields.op === 'string' ? fields.op : '';
-  if (!(name === 'moot_msg' && op === 'wait')) await resetWaitStreak(fields, defaultAgent);
 
   const io = collector(engine);
   try {
     const code = await dispatch(name, fields, io, defaultAgent);
+    if (code === 0 && RESETS_WAIT_STREAK[name]?.has(op) === true) {
+      await resetWaitStreak(fields, defaultAgent);
+    }
     const text = io.lines.join('\n');
     return code === 0
       ? { content: [{ type: 'text', text }] }
@@ -638,23 +666,6 @@ async function callTool(
   } catch (err) {
     return { content: [{ type: 'text', text: errorLine(err) }], isError: true };
   }
-}
-
-function readPackageVersion(): string {
-  for (const relative of ['../package.json', '../../package.json', '../../../package.json']) {
-    try {
-      const raw = readFileSync(new URL(relative, import.meta.url), 'utf8');
-      const parsed: unknown = JSON.parse(raw);
-      if (typeof parsed === 'object' && parsed !== null && 'version' in parsed) {
-        const version = (parsed as { version: unknown }).version;
-        if (typeof version === 'string' && version !== '') return version;
-      }
-    } catch {
-      // try the next location; the source, the bundle and the shipped engine
-      // sit at different depths
-    }
-  }
-  return '0.0.0';
 }
 
 /**

@@ -11,6 +11,7 @@ import { readRegistry } from './registry';
 import {
   assertAgentId,
   assertRoomId,
+  clearParked,
   isMember,
   leaseAgeSec,
   loadMeta,
@@ -19,7 +20,7 @@ import {
   unregisterWatcher,
 } from './room';
 import { deriveState } from './state';
-import { readEvents, shouldWake, streamTip } from './stream';
+import { readEvents, readSingleEvent, shouldWake, streamTip, validateCursor } from './stream';
 import { parseCommit } from './trailers';
 
 export type WakeReason =
@@ -166,9 +167,13 @@ async function hasLiveWatcher(meta: RoomMeta, agent: string): Promise<boolean> {
   return false;
 }
 
+/**
+ * Live `watch` watcher for duplicate-watcher detection (`AGENT_ID_IN_USE`).
+ * `kind === 'park'` watchdogs do not block a resuming `watch` command.
+ */
 async function liveWatcherOf(meta: RoomMeta, agent: string): Promise<Watcher | null> {
   for (const record of meta.watchers) {
-    if (record.agent !== agent) continue;
+    if (record.agent !== agent || record.kind === 'park') continue;
     if (await watcherIsAlive(record)) return record;
   }
   return null;
@@ -354,10 +359,15 @@ export async function watch(opts: WatchOptions): Promise<WatchResult> {
   }
 
   let status: RoomStatus;
+  let aborted = false;
   let cursor: string | null;
+  let tip: string | null;
   try {
-    status = (await deriveState(git, meta)).status;
-    cursor = opts.since ?? (await streamTip(git));
+    const state = await deriveState(git, meta);
+    status = state.status;
+    aborted = state.aborted;
+    tip = await streamTip(git);
+    cursor = opts.since ?? tip;
   } catch (err) {
     if (await goneAfterGitFailure(room)) {
       throw new MootError('ROOM_NOT_FOUND', `no such room: ${room}`);
@@ -367,10 +377,9 @@ export async function watch(opts: WatchOptions): Promise<WatchResult> {
 
   let newest: StreamEvent | null = null;
   try {
-    const history = await readEvents(git, 'ALL');
-    newest = history.length > 0 ? history[history.length - 1] : null;
+    newest = await readSingleEvent(git, tip);
     // An invalid cursor must fail before the watcher registers itself.
-    if (opts.since !== null) await readEvents(git, opts.since);
+    if (opts.since !== null) await validateCursor(git, opts.since);
   } catch (err) {
     if (await goneAfterGitFailure(room)) {
       throw new MootError('ROOM_NOT_FOUND', `no such room: ${room}`);
@@ -380,8 +389,23 @@ export async function watch(opts: WatchOptions): Promise<WatchResult> {
 
   if (status === 'SEALED') {
     return {
-      reason: 'SEALED',
+      reason: aborted ? 'ABORTED' : 'SEALED',
       cursor,
+      status,
+      events: [],
+      superseded: new Set(),
+      omitted: 0,
+      bodies: new Map(),
+      peers: await computePeers(room, meta),
+      stalled: [],
+      waitedSec: secondsSince(startedAt),
+    };
+  }
+
+  if (meta.members[agent]?.kicked === true) {
+    return {
+      reason: 'KICKED',
+      cursor: tip,
       status,
       events: [],
       superseded: new Set(),
@@ -524,6 +548,9 @@ export async function watch(opts: WatchOptions): Promise<WatchResult> {
     if (terminating !== null) throw STOP;
     if (await roomGone(room)) return await finish('ROOM_GONE');
     await touchLease(room, agent);
+    if (kind === 'watch') {
+      await clearParked(room, agent).catch(() => {});
+    }
 
     try {
       fsWatcher = fsWatch(path.join(roomGitDir(room), 'refs'), { recursive: true }, () => wake());

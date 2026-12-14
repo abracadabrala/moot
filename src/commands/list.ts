@@ -9,6 +9,7 @@ import {
 import { liveWatcherCount, newestActivityMs } from '../core/activity';
 import { gcZombies } from '../core/gc';
 import { Git } from '../core/git';
+import { listEmptyHint, listJoinHint } from '../core/hints';
 import { isTermMatch, matchTerms, type TermMatch } from '../core/matching';
 import { roomGitDir } from '../core/paths';
 import { type RegistryEntry, readRegistry } from '../core/registry';
@@ -35,6 +36,7 @@ interface Candidate {
   entry: RegistryEntry;
   meta: RoomMeta | null;
   score: TermMatch;
+  activityMs: number;
 }
 
 function memberCount(meta: RoomMeta | null): number {
@@ -47,20 +49,17 @@ function updatedMs(entry: RegistryEntry): number {
   return Number.isNaN(parsed) ? 0 : parsed;
 }
 
-async function lastLabel(candidate: Candidate): Promise<string> {
-  const { entry, meta } = candidate;
-  const newest =
-    meta === null
-      ? Date.parse(entry.updated_at)
-      : await newestActivityMs(new Git(roomGitDir(entry.id)), meta);
-  return formatLastActivity(Date.now() - newest);
+async function computeActivityMs(entry: RegistryEntry, meta: RoomMeta | null): Promise<number> {
+  return meta === null
+    ? updatedMs(entry)
+    : await newestActivityMs(new Git(roomGitDir(entry.id)), meta);
 }
 
 async function matchLine(candidate: Candidate): Promise<string> {
-  const { entry, meta } = candidate;
+  const { entry, meta, activityMs } = candidate;
   const ws = entry.workspace === null ? 'none' : field(entry.workspace);
   const live = meta === null ? 0 : await liveWatcherCount(meta);
-  const last = await lastLabel(candidate);
+  const last = formatLastActivity(Date.now() - activityMs);
   const dormant = meta !== null && meta.dormant_at !== null ? 'yes' : 'no';
   return (
     `${field(entry.id)} ${entry.status} members=${memberCount(meta)} live=${live} last=${last} ` +
@@ -103,14 +102,15 @@ export async function run(argv: string[], io: Io): Promise<number> {
         ? { matched: 0, total: 0 }
         : matchTerms(keyword, [entry.name, entry.topic, spec]);
     if (keyword !== undefined && !isTermMatch(score)) continue;
-    candidates.push({ entry, meta, score });
+    const activityMs = await computeActivityMs(entry, meta);
+    candidates.push({ entry, meta, score, activityMs });
   }
 
-  // More shared terms first, then the most recently updated room.
+  // More shared terms first, then the most recently active room.
   candidates.sort(
     (a, b) =>
       b.score.matched - a.score.matched ||
-      updatedMs(b.entry) - updatedMs(a.entry) ||
+      b.activityMs - a.activityMs ||
       a.entry.id.localeCompare(b.entry.id),
   );
 
@@ -118,10 +118,10 @@ export async function run(argv: string[], io: Io): Promise<number> {
 
   if (candidates.length === 0) {
     io.out('NO_ROOMS');
-    io.out('HINT: moot open --help');
+    io.out(listEmptyHint(io));
   } else if (candidates.length === 1) {
     io.out(`MATCH ${await matchLine(candidates[0])}`);
-    io.out(`JOIN: moot join --room ${candidates[0].entry.id} --agent ${agent}`);
+    io.out(listJoinHint(io, candidates[0].entry.id, agent));
   } else {
     io.out('AMBIGUOUS');
     for (const candidate of candidates) io.out(`- ${await matchLine(candidate)}`);

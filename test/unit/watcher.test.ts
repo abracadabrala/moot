@@ -20,6 +20,7 @@ import {
   setParked,
   touchLease,
 } from '../../src/core/room';
+import { abortRoom, kick } from '../../src/core/state';
 import { appendEvent, REFS } from '../../src/core/stream';
 import { watch } from '../../src/core/watcher';
 import type { StreamEvent } from '../../src/types';
@@ -793,5 +794,45 @@ describe('runWatchdog', () => {
     );
     expect(notifications).toHaveLength(1);
     expect(notifications[0]?.args.join(' ')).toContain('stalled');
+  });
+});
+
+describe('watch startup and park coordination', () => {
+  it('returns ABORTED immediately when the room was already aborted', async () => {
+    const room = await makeRoom(['bob']);
+    await abortRoom(room, 'alice', 'stop now');
+
+    const result = await watch({ room, agent: 'bob', since: null, timeoutSec: 1 });
+    expect(result.reason).toBe('ABORTED');
+    expect(result.status).toBe('SEALED');
+  });
+
+  it('returns KICKED without registering when called by a kicked member', async () => {
+    const room = await makeRoom(['bob']);
+    await kick(room, 'bob', 'alice', 'removed');
+
+    const result = await watch({ room, agent: 'bob', since: null, timeoutSec: 1 });
+    expect(result.reason).toBe('KICKED');
+    expect((await loadMeta(room)).watchers).toEqual([]);
+  });
+
+  it('ignores a live kind=park watcher on regular watch and clears parked entry', async () => {
+    const room = await makeRoom(['bob']);
+    const identity = await procIdentity(process.ppid);
+    expect(identity).not.toBeNull();
+    await registerWatcher(room, {
+      pid: process.ppid,
+      agent: 'bob',
+      kind: 'park',
+      started_at: nowIso(),
+      lstart: identity?.lstart ?? '',
+    });
+    await setParked(room, { agent: 'bob', since: null, at: nowIso(), clipboard: false });
+
+    const result = await watch({ room, agent: 'bob', since: null, timeoutSec: 0, pollMs: 10 });
+    expect(result.reason).toBe('TIMEOUT');
+    const after = await loadMeta(room);
+    expect(after.parked.some((entry) => entry.agent === 'bob')).toBe(false);
+    expect(after.watchers.some((watcher) => watcher.kind === 'park')).toBe(true);
   });
 });

@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import type { ParsedArgs } from '../args';
 import {
   assertKnownOpts,
@@ -15,14 +14,17 @@ import { short, slugify } from '../core/ids';
 import { withRegistryLock } from '../core/lock';
 import { roomGitDir } from '../core/paths';
 import { type RegistryEntry, readRegistry, registryAddLocked } from '../core/registry';
-import { escapeUntrusted } from '../core/render';
+import { escapeUntrusted, newNonce, wrapUntrusted } from '../core/render';
 import { createRoom, recordSession, roomExists } from '../core/room';
 import { rulesCard } from '../core/rules';
 import { resolveAgent } from '../core/state';
 import { streamTip } from '../core/stream';
 import type { Io, Member, RoomMeta } from '../types';
+import { readFileBounded, readStdinBounded } from './_input';
 
+const NONCE = newNonce();
 const SPEC_MAX_CHARS = 4000;
+const SPEC_MAX_BYTES = SPEC_MAX_CHARS * 4;
 const ROOM_SLUG_MAX = 48;
 const MAX_ID_ATTEMPTS = 100;
 
@@ -52,26 +54,28 @@ function field(value: string): string {
   return escapeUntrusted(value).replace(/\r\n|\n|\r/g, ' ');
 }
 
-function specLines(spec: string): string[] {
-  const lines = spec.split(/\r\n|\n|\r/).map((line) => escapeUntrusted(line));
-  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
-  return lines;
-}
-
-function readSpec(parsed: ParsedArgs): string {
+async function readSpec(parsed: ParsedArgs): Promise<string> {
   const inline = optString(parsed, 'spec');
   const file = optString(parsed, 'spec-file');
   if (inline !== undefined && file !== undefined) {
     usage('use only one of --spec and --spec-file');
   }
-  if (inline !== undefined) return inline;
-  if (file === undefined) usage('missing --spec or --spec-file');
-  if (file === '-') return readFileSync(0, 'utf8');
-  try {
-    return readFileSync(file, 'utf8');
-  } catch {
-    throw new MootError('FILE_NOT_FOUND', `cannot read spec file: ${file}`);
+  const specLimit = {
+    maxBytes: SPEC_MAX_BYTES,
+    errorCode: 'BODY_TOO_LARGE' as const,
+    errorMessage: `spec exceeds ${SPEC_MAX_CHARS} characters`,
+  };
+  if (inline !== undefined) {
+    if (inline === '-') return (await readStdinBounded(specLimit)).toString('utf8');
+    return inline;
   }
+  if (file === undefined) usage('missing --spec or --spec-file');
+  if (file === '-') return (await readStdinBounded(specLimit)).toString('utf8');
+  const buf = await readFileBounded(file, {
+    ...specLimit,
+    notFoundMessage: `cannot read spec file: ${file}`,
+  });
+  return buf.toString('utf8');
 }
 
 function memberLabel(agent: string, member: Member): string {
@@ -104,7 +108,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
   const topic = optString(parsed, 'topic');
   if (topic === undefined) usage('missing --topic');
 
-  const spec = readSpec(parsed);
+  const spec = await readSpec(parsed);
   if ([...spec].length > SPEC_MAX_CHARS) {
     throw new MootError('BODY_TOO_LARGE', `spec exceeds ${SPEC_MAX_CHARS} characters`);
   }
@@ -192,7 +196,9 @@ export async function run(argv: string[], io: Io): Promise<number> {
   io.out(`CURSOR ${cursor}`);
   io.out(`MEMBERS ${memberLabel(agent, created.members[agent])}`);
   io.out('SPEC');
-  for (const line of specLines(spec)) io.out(line);
+  for (const line of wrapUntrusted('MESSAGE', { from: 'spec', id: created.id }, spec, NONCE)) {
+    io.out(line);
+  }
   for (const line of rulesCard(
     { room: created.id, agent, cursor, status: created.status },
     io.mcp,

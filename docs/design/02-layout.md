@@ -13,7 +13,7 @@ src/
   args.ts                argv parser
   types.ts               shared types (section 5) — the canonical copy is in this document
   core/
-    paths.ts errors.ts ids.ts lock.ts git.ts trailers.ts
+    paths.ts errors.ts ids.ts lock.ts git.ts trailers.ts version.ts
     stream.ts            refs + unified event chain
     matching.ts          keyword-term matching for room discovery
     activity.ts          live watcher count and newest room activity
@@ -27,7 +27,7 @@ src/
     files.ts             intermediate files on main / pr branches
     watcher.ts           one-shot blocking watcher
     notify.ts            park + OS notification
-  commands/              one file per CLI command, each exports run(argv, io)
+  commands/              one file per CLI command (`_input.ts`, `_notify.ts` internal), each public command exports run(argv, io)
   mcp/server.ts          stdio MCP server, 3 static tools
 skills/moot/SKILL.md     agent entry point (MCP-first)
 skills/moot/scripts/moot      committed POSIX launcher for the shipped engine

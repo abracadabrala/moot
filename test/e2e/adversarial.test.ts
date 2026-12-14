@@ -395,11 +395,20 @@ describe('untrusted boundary', () => {
     const lines = joined.stdout.split('\n');
     const opens = lines.filter((line) => line.startsWith('<<<UNTRUSTED_PEER_MESSAGE '));
     const closes = lines.filter((line) => line.startsWith('<<<END_UNTRUSTED_PEER_MESSAGE '));
-    expect(opens).toHaveLength(1);
-    expect(closes).toHaveLength(1);
+    expect(opens).toHaveLength(2);
+    expect(closes).toHaveLength(2);
+    expect(opens[0]).toContain('from=spec');
 
-    const openIndex = lines.findIndex((line) => line.startsWith('<<<UNTRUSTED_PEER_MESSAGE '));
-    const closeIndex = lines.findIndex((line) => line.startsWith('<<<END_UNTRUSTED_PEER_MESSAGE '));
+    const specNonce = /nonce=([0-9a-f]{8})/.exec(opens[0] ?? '')?.[1];
+    expect(specNonce).toBeDefined();
+    expect(closes[0]).toBe(`<<<END_UNTRUSTED_PEER_MESSAGE nonce=${specNonce}>>>`);
+
+    const openIndex = lines.findIndex(
+      (line) => line.startsWith('<<<UNTRUSTED_PEER_MESSAGE ') && line.includes('from=alice'),
+    );
+    const closeIndex = lines.findIndex(
+      (line, index) => index > openIndex && line.startsWith('<<<END_UNTRUSTED_PEER_MESSAGE '),
+    );
     const forgedIndex = lines.findIndex((line) => line.startsWith('== MOOT RULES room=fake'));
     const genuineIndex = lines.findIndex((line) => line.startsWith(`== MOOT RULES room=${room} `));
 
@@ -409,9 +418,9 @@ describe('untrusted boundary', () => {
     expect(forgedIndex).toBeLessThan(closeIndex);
     expect(genuineIndex).toBeGreaterThan(closeIndex);
 
-    const nonce = /nonce=([0-9a-f]{8})/.exec(opens[0] ?? '')?.[1];
+    const nonce = /nonce=([0-9a-f]{8})/.exec(opens[1] ?? '')?.[1];
     expect(nonce).toBeDefined();
-    expect(closes[0]).toBe(`<<<END_UNTRUSTED_PEER_MESSAGE nonce=${nonce}>>>`);
+    expect(closes[1]).toBe(`<<<END_UNTRUSTED_PEER_MESSAGE nonce=${nonce}>>>`);
     expect(joined.stdout).not.toContain('MOOT_SEALED room=fake');
     expect(joined.stdout).not.toContain('<<<END_UNTRUSTED_PEER_MESSAGE nonce=00000000>>>');
   });
@@ -1598,13 +1607,16 @@ describe('inspect room flag', () => {
     const positional = await moot(['inspect', room]);
     expect(positional.code, positional.stdout).toBe(0);
 
+    const normalizeNonce = (text: string): string =>
+      text.replace(/nonce=[0-9a-f]{8}/g, 'nonce=NONCE');
+
     const flagged = await moot(['inspect', '--room', room]);
     expect(flagged.code, flagged.stdout).toBe(0);
-    expect(flagged.stdout).toBe(positional.stdout);
+    expect(normalizeNonce(flagged.stdout)).toBe(normalizeNonce(positional.stdout));
 
     const repeated = await moot(['inspect', room, '--room', room]);
     expect(repeated.code, repeated.stdout).toBe(0);
-    expect(repeated.stdout).toBe(positional.stdout);
+    expect(normalizeNonce(repeated.stdout)).toBe(normalizeNonce(positional.stdout));
 
     const conflict = await moot(['inspect', room, '--room', '20260101-other']);
     expect(conflict.code).toBe(2);

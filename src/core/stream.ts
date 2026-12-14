@@ -61,6 +61,42 @@ export function streamTip(git: Git): Promise<string | null> {
   return git.revParse(REFS.stream);
 }
 
+/** Reads a single stream commit by sha in O(1); null when `sha` is null. */
+export async function readSingleEvent(git: Git, sha: string | null): Promise<StreamEvent | null> {
+  if (sha === null) return null;
+  const objects = await git.catFileBatch([sha]);
+  const object = objects[0];
+  if (object === undefined) return null;
+  return eventFromCommit(object.sha, commitMessage(object.content));
+}
+
+/**
+ * Validates that `since` is a usable stream cursor (`none`, `ALL`, or an
+ * ancestor commit of `refs/moot/stream`) in O(1) without reading all bodies.
+ */
+export async function validateCursor(git: Git, since: string): Promise<void> {
+  if (since === 'ALL' || since === 'none') return;
+  const tip = await streamTip(git);
+  if (tip === null) throw badCursor(since);
+
+  const normalized = since.toLowerCase();
+  if (normalized === tip) return;
+  if (!HEX_PREFIX.test(normalized)) throw badCursor(since);
+
+  const cursor = await git.revParse(`${normalized}^{commit}`);
+  if (cursor === null || !shaMatches(cursor, normalized)) {
+    const events = await readChain(git);
+    if (!events.some((event) => shaMatches(event.sha, since))) throw badCursor(since);
+    return;
+  }
+
+  if (cursor === tip) return;
+  const check = await git.run(['merge-base', '--is-ancestor', cursor, tip]);
+  if (check.code === 0) return;
+  if (check.code === 1) throw badCursor(since);
+  throw gitFailure('merge-base', check.stderr);
+}
+
 function eventTrailers(ev: Omit<StreamEvent, 'sha'>): Record<string, string> {
   const trailers: Record<string, string> = {
     [TRAILER.kind]: ev.kind,

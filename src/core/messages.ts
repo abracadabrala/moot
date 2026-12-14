@@ -118,27 +118,30 @@ function commitMessage(raw: string): string {
   return separator < 0 ? '' : raw.slice(separator + 2);
 }
 
-function pairKey(from: string, to: string): string {
-  return [from, to].sort().join('\u0000');
-}
-
 /**
  * DESIGN 6: count the newest consecutive reply-required messages of one
- * unordered pair. Any non-message event, any message that requires no reply,
- * or any message involving another pair ends the run.
+ * pair (including `--to all` back-and-forth between two participants). Any
+ * non-message event, any message that requires no reply, or any message that
+ * widens the active pair past two distinct agents ends the run.
  */
 function pingpongReached(events: StreamEvent[], from: string, to: string): boolean {
+  const participants = new Set<string>([from]);
+  if (to !== 'all') participants.add(to);
   let count = 0;
-  let pair: string | null = null;
+  let fromSeenInRun = false;
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i];
     if (event.kind !== 'msg' || !event.reply) break;
-    const key = pairKey(event.from, event.to);
-    if (pair === null) pair = key;
-    else if (pair !== key) break;
+    const nextParticipants = new Set(participants);
+    nextParticipants.add(event.from);
+    if (event.to !== 'all') nextParticipants.add(event.to);
+    if (nextParticipants.size > 2) break;
+    participants.clear();
+    for (const participant of nextParticipants) participants.add(participant);
+    if (event.from === from || event.to === from) fromSeenInRun = true;
     count += 1;
   }
-  return count >= PINGPONG_LIMIT && pair === pairKey(from, to);
+  return count >= PINGPONG_LIMIT && fromSeenInRun;
 }
 
 function messageCount(events: StreamEvent[]): number {
@@ -190,14 +193,16 @@ export async function postMessage(input: PostInput): Promise<PostResult> {
     const events = await readEvents(git, 'ALL');
 
     // An idempotent retry must win over every fuse: it writes nothing.
+    // Reusing the same id under a different issue is DUPLICATE_ID.
     if (input.id !== undefined) {
-      const existing = events.find(
-        (event) =>
-          event.kind === 'msg' &&
-          event.id === input.id &&
-          (input.issue === undefined || event.issue === input.issue),
-      );
+      const existing = events.find((event) => event.kind === 'msg' && event.id === input.id);
       if (existing !== undefined) {
+        if (input.issue !== undefined && existing.issue !== input.issue) {
+          throw new MootError(
+            'DUPLICATE_ID',
+            `message id ${input.id} already exists on issue ${existing.issue ?? 'unknown'}`,
+          );
+        }
         return {
           id: existing.id,
           sha: existing.commit,

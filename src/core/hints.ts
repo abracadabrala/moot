@@ -1,9 +1,10 @@
 import type { Io } from '../types';
+import { short } from './ids';
 import { escapeUntrusted } from './render';
 
 /**
  * The next-step hint every room action ends with. The dialect follows the
- * caller: the MCP server sets `io.mcp`, so `wait` names `moot_msg op=wait`;
+ * caller: the MCP server sets `io.mcp`, so hints name MCP tools and fields;
  * every other caller reads the CLI form.
  */
 
@@ -45,6 +46,54 @@ export function fileWriteNext(io: Io, room: string, agent: string): string {
     return `NEXT: when your part is done: moot signal --room ${r} --agent ${a} --type PROPOSE_DONE --room-sha SHA --summary ...`;
   }
   return 'NEXT: when your part is done: moot_room op=signal (room, type=PROPOSE_DONE, room_sha, summary)';
+}
+
+export function filePrMergeHint(io: Io, pr: string): string {
+  const slug = field(pr);
+  return io.mcp === undefined
+    ? ` (run \`moot file merge --pr ${slug}\` to land it)`
+    : ` (run \`moot_file op=merge (pr=${slug})\` to land it)`;
+}
+
+export function listEmptyHint(io: Io): string {
+  return io.mcp === undefined
+    ? 'HINT: moot open --help'
+    : 'HINT: moot_room op=open (name, topic, spec)';
+}
+
+export function listJoinHint(io: Io, room: string, agent: string): string {
+  const r = field(room);
+  const a = field(agent);
+  return io.mcp === undefined
+    ? `JOIN: moot join --room ${r} --agent ${a}`
+    : `JOIN: moot_room op=join (room=${r}, agent=${a})`;
+}
+
+export function signalVerifyNext(
+  io: Io,
+  room: string,
+  verifier: string,
+  roomSha: string | null,
+  wsSha: string | null,
+  wsDirty: boolean,
+): string {
+  const r = field(room);
+  const v = field(verifier);
+  const rs = short(roomSha);
+  if (io.mcp === undefined) {
+    const wsFlag = wsSha === null ? '' : ` --ws-sha ${short(wsSha)}${wsDirty ? ' --ws-dirty' : ''}`;
+    return `NEXT: moot signal --room ${r} --agent ${v} --type VERIFY_PASS --room-sha ${rs}${wsFlag} --summary "<evidence>"`;
+  }
+  const wsField =
+    wsSha === null ? '' : `, ws_sha=${short(wsSha)}${wsDirty ? ', ws_dirty=true' : ''}`;
+  return `NEXT: moot_room op=signal (room=${r}, agent=${v}, type=VERIFY_PASS, room_sha=${rs}${wsField}, summary="<evidence>")`;
+}
+
+export function signalAckNext(io: Io, room: string): string {
+  const r = field(room);
+  return io.mcp === undefined
+    ? `NEXT: moot signal --room ${r} --agent <you> --type ACK_STOP`
+    : `NEXT: moot_room op=signal (room=${r}, type=ACK_STOP)`;
 }
 
 export function eventNext(io: Io, room: string, agent: string, cursor: string): string {

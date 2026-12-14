@@ -17,7 +17,13 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 export const REPOSITORY_URL = 'https://github.com/abracadabrala/moot';
 
-const RELEASE_FILES = ['package.json', '.claude-plugin/plugin.json', 'CHANGELOG.md'];
+const RELEASE_FILES = [
+  'package.json',
+  '.claude-plugin/plugin.json',
+  'CHANGELOG.md',
+  'skills/moot/scripts/moot.mjs',
+  'THIRD_PARTY_NOTICES.md',
+];
 const RELEASE_UNRELEASED = /^## \[Unreleased\]\s*$/;
 const RELEASE_SECTION = /^## \[/;
 
@@ -165,9 +171,7 @@ async function main() {
       const code = await run(command, args);
       if (code !== 0) {
         await restoreAfterFailure();
-        process.stderr.write(
-          'release: checks failed; restored package.json, plugin.json and CHANGELOG.md\n',
-        );
+        process.stderr.write('release: checks failed; restored release and generated files\n');
         process.exitCode = 1;
         return;
       }

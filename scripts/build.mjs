@@ -2,8 +2,8 @@
 // Bundles src/cli.ts into dist/moot.js, writes the portable bin/moot launcher,
 // copies the bundle to the engine the skill package ships, and writes the
 // third-party notices for every package bundled into the engine.
-// The launcher prefers MOOT_NODE, then the node binary used at build time, then
-// `node` from PATH, so agents can run it from shells whose PATH has no node.
+// The launcher prefers MOOT_NODE, then `node` from PATH, so no build-machine
+// path is ever embedded in published artifacts.
 import { chmod, copyFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +18,11 @@ const skillEngine = path.join(root, 'skills', 'moot', 'scripts', 'moot.mjs');
 const noticesPath = path.join(root, 'THIRD_PARTY_NOTICES.md');
 const NOTICE_MARKER = 'THIRD-PARTY NOTICES';
 
+const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+if (typeof pkg.version !== 'string' || pkg.version === '') {
+  throw new Error('package.json has no version');
+}
+
 const options = {
   absWorkingDir: root,
   entryPoints: [path.join(root, 'src', 'cli.ts')],
@@ -30,6 +35,7 @@ const options = {
   legalComments: 'none',
   logLevel: 'warning',
   loader: { '.md': 'text' },
+  define: { __MOOT_VERSION__: JSON.stringify(pkg.version) },
   banner: { js: '#!/usr/bin/env node' },
   metafile: true,
   write: false,
@@ -181,8 +187,6 @@ await writeFile(noticesPath, notices);
 const bundle = `${output.text.endsWith('\n') ? output.text : `${output.text}\n`}${renderNoticeComment(notices)}`;
 await writeFile(outfile, bundle);
 
-const quoteForShell = (value) => `'${value.replaceAll("'", "'\\''")}'`;
-
 // Portable POSIX shell: no dirname/readlink in the common path, so the
 // launcher still works when PATH holds no tools at all. `readlink` is only
 // needed when the launcher is invoked through a symlink.
@@ -211,12 +215,9 @@ const script = [
   'esac',
   'here=$(CDPATH= cd "$here" && pwd -P) || exit 1',
   '',
-  '# Node choice: MOOT_NODE, then the build-time binary, then PATH.',
-  `built_node=${quoteForShell(process.execPath)}`,
+  '# Node choice: MOOT_NODE, then PATH. Never embed a build-machine path.',
   'if [ -n "$MOOT_NODE" ]; then',
   '  node_bin=$MOOT_NODE',
-  'elif [ -f "$built_node" ] && [ -x "$built_node" ]; then',
-  '  node_bin=$built_node',
   'else',
   '  node_bin=$(command -v node 2>/dev/null) || node_bin=',
   'fi',

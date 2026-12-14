@@ -1,4 +1,3 @@
-import { readFile as readFs } from 'node:fs/promises';
 import {
   assertKnownOpts,
   optBool,
@@ -18,13 +17,14 @@ import {
   readFile,
   writeFile,
 } from '../core/files';
-import { fileWriteNext } from '../core/hints';
+import { filePrMergeHint, fileWriteNext } from '../core/hints';
 import { short } from '../core/ids';
 import { registryRequire } from '../core/registry';
 import { escapeUntrusted, newNonce, wrapUntrusted } from '../core/render';
-import { recordSession } from '../core/room';
+import { isMember, loadMeta, recordSession } from '../core/room';
 import { resolveAgent } from '../core/state';
 import type { Io } from '../types';
+import { readFileBounded, readStdinBounded } from './_input';
 
 const NONCE = newNonce();
 
@@ -51,19 +51,9 @@ function required(parsed: ParsedArgs, key: string): string {
   return value;
 }
 
-async function readStdin(): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
-  return Buffer.concat(chunks);
-}
-
-function isErrno(err: unknown, code: string): boolean {
-  return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === code;
-}
-
 /**
  * `--body TEXT`, `--body -` (stdin), `--from PATH`, or their `--body-file`
- * aliases; inline content is capped.
+ * aliases; inline and file content are both bounded before buffering.
  */
 async function contentSource(parsed: ParsedArgs): Promise<Buffer> {
   const body = optString(parsed, 'body');
@@ -75,7 +65,15 @@ async function contentSource(parsed: ParsedArgs): Promise<Buffer> {
 
   const inline = body ?? (bodyFile === '-' ? '-' : undefined);
   if (inline !== undefined) {
-    const content = inline === '-' ? await readStdin() : Buffer.from(inline, 'utf8');
+    const limitMessage = `inline content exceeds ${FILE_LIMITS.maxInlineBytes} bytes (use --from PATH or --body-file PATH)`;
+    const content =
+      inline === '-'
+        ? await readStdinBounded({
+            maxBytes: FILE_LIMITS.maxInlineBytes,
+            errorCode: 'FILE_TOO_LARGE',
+            errorMessage: limitMessage,
+          })
+        : Buffer.from(inline, 'utf8');
     if (content.length > FILE_LIMITS.maxInlineBytes) {
       throw new MootError(
         'FILE_TOO_LARGE',
@@ -87,15 +85,13 @@ async function contentSource(parsed: ParsedArgs): Promise<Buffer> {
 
   const fromPath = from ?? (bodyFile === '-' ? undefined : bodyFile);
   if (fromPath !== undefined) {
-    try {
-      return await readFs(fromPath);
-    } catch (err) {
-      if (isErrno(err, 'ENOENT') || isErrno(err, 'EISDIR')) {
-        const flag = from !== undefined ? '--from' : '--body-file';
-        throw new MootError('FILE_NOT_FOUND', `cannot read ${flag} ${quoted(fromPath)}`);
-      }
-      throw err;
-    }
+    const flag = from !== undefined ? '--from' : '--body-file';
+    return readFileBounded(fromPath, {
+      maxBytes: FILE_LIMITS.maxWriteBytes,
+      errorCode: 'FILE_TOO_LARGE',
+      errorMessage: `file exceeds ${FILE_LIMITS.maxWriteBytes} bytes; the limit is ${FILE_LIMITS.maxWriteBytes} bytes`,
+      notFoundMessage: `cannot read ${flag} ${quoted(fromPath)}`,
+    });
   }
 
   usage('missing --body, --from or --body-file');
@@ -112,12 +108,20 @@ function printFiles(io: Io, result: Awaited<ReturnType<typeof listFiles>>): void
   }
 }
 
+async function recordReadonlySession(room: string, agent: string, io: Io): Promise<void> {
+  if (io.sessionPid === undefined) return;
+  const meta = await loadMeta(room);
+  if (isMember(meta, agent)) {
+    await recordSession(room, agent, io.sessionPid, { wake: false });
+  }
+}
+
 async function runList(parsed: ParsedArgs, io: Io): Promise<number> {
   const room = required(parsed, 'room');
   const agent = resolveAgent(optString(parsed, 'agent'));
   const ref = optString(parsed, 'ref');
   await registryRequire(room);
-  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
+  await recordReadonlySession(room, agent, io);
   printFiles(io, await listFiles(room, ref));
   return 0;
 }
@@ -130,7 +134,7 @@ async function runRead(parsed: ParsedArgs, io: Io): Promise<number> {
   const start = optInt(parsed, 'start');
   const end = optInt(parsed, 'end');
   await registryRequire(room);
-  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
+  await recordReadonlySession(room, agent, io);
 
   const result = await readFile(room, filePath, { ref, start, end });
   io.out(
@@ -148,13 +152,13 @@ async function runWrite(parsed: ParsedArgs, io: Io): Promise<number> {
   const filePath = required(parsed, 'path');
   const pr = optString(parsed, 'pr');
   const message = optString(parsed, 'message');
-  const content = await contentSource(parsed);
   await registryRequire(room);
-  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
+  const content = await contentSource(parsed);
 
   const result = await writeFile(room, agent, filePath, content, { pr, message });
+  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
   const prefix = result.unchanged ? 'UNCHANGED' : 'WROTE';
-  const hint = pr === undefined ? '' : ` (run \`moot file merge --pr ${pr}\` to land it)`;
+  const hint = pr === undefined ? '' : filePrMergeHint(io, pr);
   io.out(
     `${prefix} ${escapeUntrusted(filePath)} ref=${escapeUntrusted(result.ref)} commit=${short(result.commit)} cursor=${short(result.cursor)}${hint}`,
   );
@@ -167,7 +171,7 @@ async function runDiff(parsed: ParsedArgs, io: Io): Promise<number> {
   const agent = resolveAgent(optString(parsed, 'agent'));
   const pr = required(parsed, 'pr');
   await registryRequire(room);
-  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
+  await recordReadonlySession(room, agent, io);
 
   const { stat, patch } = await diffPr(room, agent, pr);
   const display = `pr/${agent}-${pr}`;
@@ -183,9 +187,9 @@ async function runMerge(parsed: ParsedArgs, io: Io): Promise<number> {
   const pr = required(parsed, 'pr');
   const message = optString(parsed, 'message');
   await registryRequire(room);
-  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
 
   const result = await mergePr(room, agent, pr, message);
+  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
   io.out(
     `MERGED pr/${escapeUntrusted(agent)}-${escapeUntrusted(pr)} -> main commit=${short(result.commit)} cursor=${short(result.cursor)}`,
   );
@@ -200,7 +204,7 @@ async function runExport(parsed: ParsedArgs, io: Io): Promise<number> {
   const ref = optString(parsed, 'ref');
   const force = optBool(parsed, 'force');
   await registryRequire(room);
-  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
+  await recordReadonlySession(room, agent, io);
 
   const result = await exportFile(room, filePath, out, { ref, force });
   io.out(

@@ -6,7 +6,7 @@ import { MootError } from './errors';
 import { Git } from './git';
 import { nowIso, short } from './ids';
 import { notifyStampPath, roomGitDir } from './paths';
-import { procIdentity, selfLstart } from './proc';
+import { isPidAlive, procIdentity, selfLstart } from './proc';
 import { formatAge } from './render';
 import {
   assertAgentId,
@@ -28,8 +28,24 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function resumeCommand(room: string, agent: string, cursor: string | null): string {
+function shellDoubleQuoteEscape(value: string): string {
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\$/g, '\\$')
+    .replace(/`/g, '\\`');
+}
+
+function resumeCommand(
+  room: string,
+  agent: string,
+  cursor: string | null,
+  engine?: string,
+): string {
   const since = cursor === null ? '' : ` --since ${short(cursor)}`;
+  if (engine !== undefined && engine !== '') {
+    return `node "${shellDoubleQuoteEscape(engine)}" watch --room ${room} --agent ${agent}${since} --timeout 3600`;
+  }
   return `moot watch --room ${room} --agent ${agent}${since} --timeout 3600`;
 }
 
@@ -160,6 +176,7 @@ export async function park(input: {
   since: string | null;
   clipboard?: boolean;
   watchdog?: boolean;
+  engine?: string;
 }): Promise<{ resume: string; watchdogPid: number | null }> {
   const { room, agent } = input;
   assertRoomId(room);
@@ -181,7 +198,7 @@ export async function park(input: {
     clipboard: input.clipboard === true,
   };
   await setParked(room, parked);
-  const resume = resumeCommand(room, agent, cursor);
+  const resume = resumeCommand(room, agent, cursor, input.engine);
 
   if (input.watchdog !== true) return { resume, watchdogPid: null };
 
@@ -190,6 +207,12 @@ export async function park(input: {
   if (parked.clipboard) args.push('--clipboard');
   // Detached and stdio-ignored: the purge can reap it, a sandbox may kill it.
   const child = spawn(process.execPath, args, { detached: true, stdio: 'ignore' });
+  let childExited = false;
+  if (typeof child.on === 'function') {
+    child.on('exit', () => {
+      childExited = true;
+    });
+  }
   child.unref();
   const pid = child.pid ?? null;
   if (pid === null) return { resume, watchdogPid: null };
@@ -201,6 +224,7 @@ export async function park(input: {
   // guesswork, and it leaves when the room disappears.
   const psWorks = (await selfLstart()) !== null;
   for (let attempt = 0; attempt < LSTART_ATTEMPTS && lstart === ''; attempt++) {
+    if (childExited) break;
     const identity = await procIdentity(pid);
     if (identity !== null) {
       lstart = identity.lstart;
@@ -209,7 +233,9 @@ export async function park(input: {
     if (!psWorks) break;
     await sleep(LSTART_RETRY_MS);
   }
-  await registerWatcher(room, { pid, agent, kind: 'park', started_at: nowIso(), lstart });
+  if (!childExited && (lstart === '' || isPidAlive(pid))) {
+    await registerWatcher(room, { pid, agent, kind: 'park', started_at: nowIso(), lstart });
+  }
   return { resume, watchdogPid: pid };
 }
 

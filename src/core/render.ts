@@ -44,6 +44,7 @@ export interface RenderContext {
   maxHops?: number;
   /** PROPOSE_DONE ids whose round a later rejection superseded. */
   superseded?: ReadonlySet<string>;
+  mcp?: boolean;
 }
 
 /** 8 hex characters from `crypto.randomBytes` (DESIGN 4.7). */
@@ -173,11 +174,20 @@ function headerLine(ev: StreamEvent, full: boolean, maxHops: number, superseded:
   return `--- ${ev.kind.toUpperCase()} ${oneLine(ev.id)} from=${from} to=${to} type=${oneLine(ev.type)} at=${at}`;
 }
 
-function truncationHint(dropped: number, room: string | undefined, id: string): string {
-  const target =
-    room === undefined
-      ? `moot show --id ${oneLine(id)}`
-      : `moot show --room ${oneLine(room)} --id ${oneLine(id)}`;
+function truncationHint(
+  dropped: number,
+  room: string | undefined,
+  id: string,
+  mcp?: boolean,
+): string {
+  const safeId = oneLine(id);
+  const target = mcp
+    ? room === undefined
+      ? `moot_msg op=show (id=${safeId})`
+      : `moot_msg op=show (room=${oneLine(room)}, id=${safeId})`
+    : room === undefined
+      ? `moot show --id ${safeId}`
+      : `moot show --room ${oneLine(room)} --id ${safeId}`;
   return `[truncated ${dropped} chars: ${target}]`;
 }
 
@@ -203,6 +213,7 @@ function bodyBlock(
   maxBodyChars: number,
   remaining: number,
   room: string | undefined,
+  mcp?: boolean,
 ): string[] | null {
   const open = markerOpen({ from: ev.from, id: ev.id });
   const close = markerClose();
@@ -218,7 +229,7 @@ function bodyBlock(
   for (let attempt = 0; attempt < 16; attempt++) {
     const cut = keep < escaped.length;
     const lines = cut ? splitLines(escaped.slice(0, keep)) : splitLines(escaped);
-    const hint = cut ? [truncationHint(escaped.length - keep, room, ev.id)] : [];
+    const hint = cut ? [truncationHint(escaped.length - keep, room, ev.id, mcp)] : [];
     const cost =
       lines.reduce((sum, line) => sum + line.length + 1, 0) +
       hint.reduce((sum, line) => sum + line.length + 1, 0);
@@ -263,6 +274,7 @@ export function renderEvents(
       caps.maxBodyChars,
       caps.maxTotalChars - used,
       ctx.room,
+      ctx.mcp,
     );
     if (block === null) continue;
     for (const line of block) {

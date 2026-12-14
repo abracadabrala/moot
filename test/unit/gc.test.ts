@@ -1,7 +1,8 @@
 import { type ChildProcess, spawn } from 'node:child_process';
-import { mkdir, readdir, readFile, utimes } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, utimes } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { run as inspectRun } from '../../src/commands/inspect';
 import { run as joinRun } from '../../src/commands/join';
 import { run as listRun } from '../../src/commands/list';
 import { appendHistory, finalizePurge, gcZombies } from '../../src/core/gc';
@@ -20,7 +21,7 @@ import {
   setParked,
   touchLease,
 } from '../../src/core/room';
-import { abortRoom, signal } from '../../src/core/state';
+import { abortRoom, kick, signal } from '../../src/core/state';
 import type { Io, RoomMeta } from '../../src/types';
 import { sleep, useTempHome, waitFor } from '../helpers';
 
@@ -675,6 +676,106 @@ describe('waking a dormant room', () => {
     expect(after.dormant_at).toBeNull();
     expect(Object.keys(after.members)).toEqual(['bob']);
     expect(after.members.alice).toBeUndefined();
+  });
+
+  it('preserves kicked members across session dormancy and invalidates stalled VERIFYING/CLOSING rounds on wake', async () => {
+    for (const stage of ['VERIFYING', 'CLOSING'] as const) {
+      const meta = await makeRoom(`Dormant ${stage}`);
+      await addBob(meta);
+      await withRoomLock(meta.id, async () => {
+        const current = await loadMeta(meta.id);
+        addMember(current, 'carol', 'reviewer', false);
+        await saveMeta(current);
+      });
+      await register(meta);
+      await kick(meta.id, 'carol', 'alice', 'banned before dormancy');
+      await signal({ room: meta.id, agent: 'alice', type: 'PROPOSE_DONE', summary: 'round 1' });
+      if (stage === 'CLOSING') {
+        await signal({
+          room: meta.id,
+          agent: 'bob',
+          type: 'VERIFY_PASS',
+          roomSha: 'none',
+          summary: 'looks good',
+        });
+      }
+
+      await recordSession(meta.id, 'alice', await deadPid());
+      await recordSession(meta.id, 'bob', await deadPid());
+      await withSessionGrace('0', () => gcZombies());
+
+      const dormant = await loadMeta(meta.id);
+      expect(dormant.dormant_at).not.toBeNull();
+      expect(dormant.status).toBe(stage);
+      expect(Object.keys(dormant.members)).toEqual(['carol']);
+      expect(dormant.members.carol?.kicked).toBe(true);
+
+      await expect(
+        joinRun(['--room', meta.id, '--agent', 'carol', '--no-gc'], { out: () => {} }),
+      ).rejects.toMatchObject({ code: 'KICKED' });
+      expect((await loadMeta(meta.id)).dormant_at).not.toBeNull();
+
+      const lines = await commandLines(joinRun, ['--room', meta.id, '--agent', 'dave', '--no-gc']);
+      expect(lines[0]).toBe(`ROOM ${meta.id} ACTIVE`);
+      expect(lines.some((line) => line.startsWith('JOINED_AS_OBSERVER'))).toBe(false);
+
+      const woken = await loadMeta(meta.id);
+      expect(woken.dormant_at).toBeNull();
+      expect(woken.status).toBe('ACTIVE');
+      expect(woken.members.dave?.observer).toBe(false);
+      expect(woken.members.carol?.kicked).toBe(true);
+
+      const regEntry = (await readRegistry()).rooms.find((entry) => entry.id === meta.id);
+      expect(regEntry?.status).toBe('ACTIVE');
+
+      await expect(
+        joinRun(['--room', meta.id, '--agent', 'carol', '--no-gc'], { out: () => {} }),
+      ).rejects.toMatchObject({ code: 'KICKED' });
+    }
+  });
+
+  it('refreshes .session mtime when recordSession sees the same pid again', async () => {
+    const meta = await makeRoom('Refresh Session');
+    await register(meta);
+    await recordSession(meta.id, 'alice', process.pid);
+    const file = sessionPath(meta.id, 'alice');
+    const past = new Date(Date.now() - 120_000);
+    await utimes(file, past, past);
+    const before = (await stat(file)).mtimeMs;
+
+    await recordSession(meta.id, 'alice', process.pid);
+    const after = (await stat(file)).mtimeMs;
+    expect(after).toBeGreaterThan(before + 60_000);
+  });
+
+  it('does not wake an idle-dormant room on read-only inspect with sessionPid', async () => {
+    const meta = await makeRoom('Idle Inspect');
+    await addBob(meta);
+    await register(meta);
+    await touchLease(meta.id, 'alice');
+    await touchLease(meta.id, 'bob');
+    await setUpdated(meta, OLD);
+    await withEnv({ MOOT_DORMANT_IDLE_MS: '0' }, () => gcZombies());
+    expect((await loadMeta(meta.id)).dormant_at).not.toBeNull();
+
+    const past = new Date(Date.now() - 120_000);
+    await ageLeases(meta.id, past);
+    await commandLines(inspectRun, ['--room', meta.id, '--agent', 'alice']);
+    // Simulate MCP read-only inspect passing sessionPid.
+    const inspected = await inspectRun(['--room', meta.id, '--agent', 'alice'], {
+      out: () => {},
+      sessionPid: process.pid,
+    });
+    expect(inspected).toBe(0);
+    expect((await loadMeta(meta.id)).dormant_at).not.toBeNull();
+
+    await withEnv({ MOOT_DORMANT_IDLE_MS: '60000' }, () =>
+      commandLines(joinRun, ['--room', meta.id, '--agent', 'carol', '--no-gc']),
+    );
+    const after = await loadMeta(meta.id);
+    expect(after.dormant_at).toBeNull();
+    expect(after.members.bob).toBeUndefined();
+    expect(after.members.carol).toBeDefined();
   });
 });
 

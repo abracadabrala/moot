@@ -21,7 +21,7 @@ Fold rules, applied in order:
 | `MEMBER_JOIN` | no state change |
 | `MEMBER_KICK` | no state change; addressed `to` the kicked agent with `reply: true` |
 
-After the fold: if status is `VERIFYING` and the current `main` tip differs from `verify.room_sha`, the state is reported as `ACTIVE` with `verify = null` (the caller that holds the lock then appends `ROUND_INVALIDATED`, `from: engine`, `to: proposer`, `reply: true`). The same check runs against the workspace: when `meta.workspace` is set and `verify.ws_sha` is not null, a `VERIFYING` round whose workspace HEAD has moved is also reported as `ACTIVE` with `verify = null`. Both fingerprints are locked, not just the room's.
+After the fold: if status is `VERIFYING` and the current `main` tip differs from `verify.room_sha`, the state is reported as `ACTIVE` with `verify = null` (the caller that holds the lock — `PROPOSE_DONE`, `VERIFY_PASS`, `VERIFY_REJECT`, or `kick` — then appends `ROUND_INVALIDATED`, `from: engine`, `to: proposer`, `reply: true`). The same check runs against the workspace: when `meta.workspace` is set and `verify.ws_sha` is not null, a `VERIFYING` round whose workspace HEAD has moved is also reported as `ACTIVE` with `verify = null`. Both fingerprints are locked, not just the room's.
 
 Denominators: `requiredVerifiers = activeMembers − proposer`; `requiredAcks = activeMembers`. A proposal is refused with `NO_VERIFIER` when its verifier set would be empty, unless the proposer explicitly opts into a solo close. `solo` is valid only with `PROPOSE_DONE` (`USAGE` otherwise).
 
@@ -38,7 +38,7 @@ Control events in the stream carry: `PROPOSE_DONE`/`VERIFY_PASS`/`ACK_STOP`/`CLO
 
 `VERIFY_PASS` or `VERIFY_REJECT` in `WRONG_STATE` keeps the plain `needs VERIFYING, the room is <status>` message, except when the room is `ACTIVE` because its newest round was already rejected (or invalidated): then the line ends `(round N was already rejected; wait for the next PROPOSE_DONE)` (or `invalidated`), so the agent does not retry a dead round.
 
-`kick` (human): marks the member `kicked`, appends `MEMBER_KICK`, then re-evaluates: in `VERIFYING` with every remaining verifier passed → `CLOSING`; in `CLOSING` with every remaining ack → `SEALED`. It returns the events; the command layer notifies and purges when sealed.
+`kick` (human): marks the member `kicked`, appends `MEMBER_KICK`, then re-evaluates: if a `VERIFYING` round had already drifted, appends `ROUND_INVALIDATED` and returns `ACTIVE`; if kicking leaves no remaining verifiers with zero passes recorded, appends `ROUND_INVALIDATED` and returns `ACTIVE` instead of closing unverified; otherwise in `VERIFYING` with every remaining verifier passed → `CLOSING`; in `CLOSING` with every remaining ack → `SEALED`. It returns the events; the command layer notifies and purges when sealed.
 
 `abortRoom` (human): appends `ABORT` then `SEALED` and returns. The command layer purges; `finalizePurge` writes the history line, which for an abort it always does.
 

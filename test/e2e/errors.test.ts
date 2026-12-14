@@ -453,4 +453,43 @@ describe('actionable one-line errors', () => {
       'ERR USAGE --ws-sha is required (take ws_sha from the PROPOSE_DONE event you are verifying)\n',
     );
   });
+
+  it('reads open --spec - from stdin and rejects oversized stdin with BODY_TOO_LARGE', async () => {
+    const ok = await cli(
+      ['open', '--name', 'stdin-spec', '--topic', 'stdin topic', '--spec', '-', '--agent', 'alice'],
+      TIMING,
+      { timeoutMs: 20_000, input: 'stdin spec body' },
+    );
+    expect(ok.code, ok.stdout).toBe(0);
+    expect(ok.stdout).toMatch(/^ROOM \S+ ACTIVE$/m);
+
+    const oversized = await cli(
+      ['open', '--name', 'stdin-big', '--topic', 'stdin topic', '--spec', '-', '--agent', 'alice'],
+      TIMING,
+      { timeoutMs: 20_000, input: 'x'.repeat(4001) },
+    );
+    expect(oversized.code).not.toBe(0);
+    expect(oversized.stdout).toMatch(/^ERR BODY_TOO_LARGE /);
+  });
+
+  it('does not treat --help after -- as command help', async () => {
+    const room = await openRoom('double-dash-help');
+    const res = await moot([
+      'post',
+      '--room',
+      room,
+      '--agent',
+      'alice',
+      '--to',
+      'all',
+      '--type',
+      'info',
+      '--body',
+      'hello',
+      '--',
+      '--help',
+    ]);
+    expect(res.code).toBe(2);
+    expect(res.stdout).toMatch(/^ERR USAGE /);
+  });
 });

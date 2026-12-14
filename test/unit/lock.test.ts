@@ -406,4 +406,43 @@ describe('room and registry locks', () => {
     expect(err).toBeInstanceOf(MootError);
     expect((err as MootError).code).toBe('ROOM_NOT_FOUND');
   });
+
+  it('throws ROOM_NOT_FOUND without creating missing parent when createParent is false', async () => {
+    const missingParent = `${roomsDir()}/20261206-missing-parent`;
+    const lock = `${missingParent}/lock`;
+    const err = await errorOf(withLock(lock, async () => {}, { createParent: false }));
+    expect(err).toBeInstanceOf(MootError);
+    expect((err as MootError).code).toBe('ROOM_NOT_FOUND');
+    expect(await exists(missingParent)).toBe(false);
+  });
+
+  it('respects a live steal guard and atomically reclaims a stale steal guard', async () => {
+    const lock = roomLockPath('20261206-steal-guard');
+    await mkdir(lock, { recursive: true });
+    const oldAt = new Date(Date.now() - 120_000);
+    await writeFile(
+      `${lock}/owner.json`,
+      `${JSON.stringify({ pid: await exitedPid(), at: oldAt.toISOString(), lstart: null, token: 'old-owner' })}\n`,
+    );
+
+    const guard = `${lock}.steal`;
+    await writeFile(
+      guard,
+      `${JSON.stringify({ pid: process.pid, lstart: null, token: 'live-guard' })}\n`,
+    );
+    const blocked = await errorOf(withLock(lock, async () => {}, { timeoutMs: 80 }));
+    expect(blocked).toBeInstanceOf(MootError);
+    expect((blocked as MootError).code).toBe('LOCK_TIMEOUT');
+
+    await writeFile(
+      guard,
+      `${JSON.stringify({ pid: await exitedPid(), lstart: null, token: 'stale-guard' })}\n`,
+    );
+    let entered = false;
+    await withLock(lock, async () => {
+      entered = true;
+    });
+    expect(entered).toBe(true);
+    expect(await exists(guard)).toBe(false);
+  });
 });

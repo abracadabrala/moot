@@ -614,11 +614,11 @@ export async function signal(input: SignalInput): Promise<SignalResult> {
 
     switch (input.type) {
       case 'PROPOSE_DONE':
-        return proposeDone(git, meta, state, effective, input);
+        return proposeDone(git, meta, state, effective, drifted, input);
       case 'VERIFY_PASS':
         return verifyPass(git, meta, state, drifted, input, lastRejection);
       case 'VERIFY_REJECT':
-        return verifyReject(git, meta, state, effective, input, lastRejection);
+        return verifyReject(git, meta, state, effective, drifted, input, lastRejection);
       case 'ACK_STOP':
         return ackStop(git, meta, state, effective, input);
     }
@@ -630,6 +630,7 @@ async function proposeDone(
   meta: RoomMeta,
   state: RoomState,
   effective: RoomStatus,
+  drifted: boolean,
   input: SignalInput,
 ): Promise<SignalResult> {
   if (effective !== 'ACTIVE') {
@@ -685,6 +686,23 @@ async function proposeDone(
 
   const round = state.round + 1;
   const log = new ControlLog(git);
+  if (drifted && state.verify !== null) {
+    await log.append({
+      type: 'ROUND_INVALIDATED',
+      from: 'engine',
+      to: state.verify.proposer,
+      reply: true,
+      summary: `round ${state.round} invalidated: the proposed snapshot changed`,
+      round: state.round,
+      roomSha: fullRoomSha(state.verify),
+      wsSha: state.verify.ws_sha,
+      wsBranch: state.verify.ws_branch,
+      wsTarget: state.verify.ws_target,
+      dirty: false,
+      issue: null,
+      statusAfter: 'ACTIVE',
+    });
+  }
   const base = {
     round,
     roomSha: mainTip,
@@ -916,9 +934,25 @@ async function verifyReject(
   meta: RoomMeta,
   state: RoomState,
   effective: RoomStatus,
+  drifted: boolean,
   input: SignalInput,
   lastRejection: Folded['lastRejection'],
 ): Promise<SignalResult> {
+  if (drifted && state.verify !== null) {
+    await invalidateRound(
+      git,
+      meta,
+      state,
+      input,
+      `round ${state.round} invalidated: the proposed snapshot changed`,
+    );
+    throw wrongVerifyState(
+      'VERIFY_REJECT',
+      'ACTIVE',
+      { ...state, status: 'ACTIVE', verify: null },
+      { type: 'ROUND_INVALIDATED', round: state.round },
+    );
+  }
   if (effective !== 'VERIFYING' || state.verify === null) {
     throw wrongVerifyState('VERIFY_REJECT', effective, state, lastRejection);
   }
@@ -1069,7 +1103,7 @@ export async function kick(
   return withRoomLock(room, async () => {
     const meta = await loadMeta(room);
     const git = new Git(roomGitDir(room));
-    const { state } = await foldControl(git, meta);
+    const { state, drifted } = await foldControl(git, meta);
     if (state.status === 'SEALED') {
       throw new MootError('ROOM_SEALED', `room ${room} is sealed`);
     }
@@ -1083,6 +1117,29 @@ export async function kick(
     const verify = state.verify;
     const summary = reason.trim() === '' ? `member ${agent} removed by a human` : reason;
     const log = new ControlLog(git);
+
+    let status: RoomStatus = state.status;
+    let effectiveVerify = verify;
+    if (drifted && status === 'VERIFYING' && verify !== null) {
+      await log.append({
+        type: 'ROUND_INVALIDATED',
+        from: 'engine',
+        to: verify.proposer,
+        reply: true,
+        summary: `round ${state.round} invalidated: the proposed snapshot changed`,
+        round: state.round,
+        roomSha: fullRoomSha(verify),
+        wsSha: verify.ws_sha,
+        wsBranch: verify.ws_branch,
+        wsTarget: verify.ws_target,
+        dirty: false,
+        issue: null,
+        statusAfter: 'ACTIVE',
+      });
+      status = 'ACTIVE';
+      effectiveVerify = null;
+    }
+
     await log.append({
       type: 'MEMBER_KICK',
       from: by,
@@ -1096,13 +1153,32 @@ export async function kick(
       wsTarget: null,
       dirty: false,
       issue: null,
-      statusAfter: state.status,
+      statusAfter: status,
     });
 
-    let status: RoomStatus = state.status;
-    if (status === 'VERIFYING' && verify !== null) {
-      const verifiers = requiredVerifiers(meta, state);
-      if (verifiers.every((name) => verify.passes.includes(name))) {
+    if (status === 'VERIFYING' && effectiveVerify !== null) {
+      const currentVerify = effectiveVerify;
+      const verifiers = requiredVerifiers(meta, { ...state, verify: currentVerify });
+      const allPassed = verifiers.every((name) => currentVerify.passes.includes(name));
+      if (verifiers.length === 0 && currentVerify.passes.length === 0) {
+        await log.append({
+          type: 'ROUND_INVALIDATED',
+          from: 'engine',
+          to: currentVerify.proposer,
+          reply: true,
+          summary: `round ${state.round} invalidated: no required verifier remains after kicking ${agent}`,
+          round: state.round,
+          roomSha: fullRoomSha(currentVerify),
+          wsSha: currentVerify.ws_sha,
+          wsBranch: currentVerify.ws_branch,
+          wsTarget: currentVerify.ws_target,
+          dirty: false,
+          issue: null,
+          statusAfter: 'ACTIVE',
+        });
+        status = 'ACTIVE';
+        effectiveVerify = null;
+      } else if (allPassed) {
         await log.append({
           type: 'CLOSING',
           from: 'engine',
@@ -1110,10 +1186,10 @@ export async function kick(
           reply: true,
           summary: `every remaining verifier passed for round ${state.round}`,
           round: state.round,
-          roomSha: fullRoomSha(verify),
-          wsSha: verify.ws_sha,
-          wsBranch: verify.ws_branch,
-          wsTarget: verify.ws_target,
+          roomSha: fullRoomSha(currentVerify),
+          wsSha: currentVerify.ws_sha,
+          wsBranch: currentVerify.ws_branch,
+          wsTarget: currentVerify.ws_target,
           dirty: false,
           issue: null,
           statusAfter: 'CLOSING',
@@ -1153,19 +1229,54 @@ export async function kick(
       type: 'MEMBER_KICK',
       status,
       round: state.round,
-      passes: verify?.passes ?? [],
+      passes: effectiveVerify?.passes ?? [],
       acks: state.acks,
       needVerify:
-        status === 'VERIFYING' && verify !== null
-          ? requiredVerifiers(meta, state).filter((name) => !verify.passes.includes(name))
+        status === 'VERIFYING' && effectiveVerify !== null
+          ? requiredVerifiers(meta, { ...state, verify: effectiveVerify }).filter(
+              (name) => !effectiveVerify.passes.includes(name),
+            )
           : [],
       needAck: status === 'CLOSING' ? required.filter((name) => !state.acks.includes(name)) : [],
-      roomSha: fullRoomSha(verify),
-      wsSha: verify?.ws_sha ?? null,
+      roomSha: fullRoomSha(effectiveVerify),
+      wsSha: effectiveVerify?.ws_sha ?? null,
       wsDirty: false,
       events: log.events,
     });
   });
+}
+
+/**
+ * Invalidates an uncloseable VERIFYING/CLOSING round when a dormant room is
+ * woken with no active members left. Caller holds the room lock.
+ */
+export async function invalidateDormantRound(
+  git: Git,
+  meta: RoomMeta,
+  state: RoomState,
+): Promise<RoomStatus> {
+  if (state.status !== 'VERIFYING' && state.status !== 'CLOSING') return state.status;
+  const verify = state.verify;
+  const log = new ControlLog(git);
+  await log.append({
+    type: 'ROUND_INVALIDATED',
+    from: 'engine',
+    to: verify?.proposer ?? 'all',
+    reply: true,
+    summary: `round ${state.round} invalidated: room resumed after dormancy with no active members`,
+    round: state.round,
+    roomSha: fullRoomSha(verify),
+    wsSha: verify?.ws_sha ?? null,
+    wsBranch: verify?.ws_branch ?? null,
+    wsTarget: verify?.ws_target ?? null,
+    dirty: false,
+    issue: null,
+    statusAfter: 'ACTIVE',
+  });
+  await log.land();
+  meta.status = 'ACTIVE';
+  meta.updated_at = nowIso();
+  return 'ACTIVE';
 }
 
 export async function abortRoom(room: string, by: string, reason: string): Promise<SignalResult> {

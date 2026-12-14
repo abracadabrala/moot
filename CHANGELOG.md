@@ -18,8 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- When an unfinished room is resumed, members nobody has heard from are dropped, so the room
-  can still be closed.
+- When an unfinished room is resumed, members nobody has heard from are dropped, and a
+  `VERIFYING`/`CLOSING` room left with no active members invalidates its stalled round back to
+  `ACTIVE` so the resuming agent can act; session-rule dormancy preserves `kicked` entries and
+  `join` rejects `kicked` members with `KICKED` before waking a dormant room.
+- `bin/moot` no longer embeds a build-machine Node path; `moot` and `moot mcp` embed their
+  version at build time so standalone skill installs report the exact version.
+- `SPEC` in `open`, `join`, and `inspect` is now wrapped in `UNTRUSTED_PEER_MESSAGE` markers;
+  MCP dialect hints (`list`, `signal`, `park`, `file write --pr`, truncation hint) speak MCP tool
+  syntax; `moot list` ranks candidates by newest room activity instead of creation timestamp.
 - `moot list` matches rooms by shared terms instead of a raw substring and ranks the matches by
   the number of shared terms, then by the newest update; `moot list` and `moot status` print
   `live=` (live watchers) and `last=` (time since the newest room activity) on every room line.
@@ -30,6 +37,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `file export` resolves symlinks across all non-existent parent ancestors and symlink targets
+  (including dangling symlinks) before allowing exports outside `MOOT_HOME`.
+- `withRoomLock` never resurrects a deleted room directory, and `.steal` lock-guard reclamation
+  uses tokens and atomic renames to prevent concurrent steal races.
+- `recordSession` refreshes `.session` mtime when a known MCP server acts again, and read-only
+  operations no longer wake dormant rooms ahead of `join` pruning or reset MCP `wait` streaks.
+- `state.ts` handles snapshot drift in `PROPOSE_DONE`, `VERIFY_REJECT`, and `kick`, and `kick`
+  no longer auto-closes an unverified proposal when kicking the sole remaining verifier.
+- `PINGPONG_LIMIT` catches two-party `--to all` loops, `post --id` rejects cross-issue reuse with
+  `DUPLICATE_ID`, `open --spec -` reads stdin, `inspect` prints `NEED_ACK` only in `CLOSING`,
+  `watch` returns `ABORTED`/`KICKED` promptly, ignores `park --watchdog` conflicts, marks
+  delivered messages seen, and clears `parked` entries on resume.
+- `file write` and `file merge` refresh the writer's lease, bounded file/stdin reads guard
+  against unbounded buffering, `git.ts` isolates `GIT_CONFIG_GLOBAL` and caches empty trees per
+  repo, and `cli.ts` stops scanning `--help` after `--`.
 - The skill's frontmatter `description` is quoted, so strict YAML parsers accept
   `skills/moot/SKILL.md` and `npx skills add abracadabrala/moot` finds the skill.
 

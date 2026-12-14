@@ -45,3 +45,6 @@ jobs:
 
       - name: Check version
         run: pnpm run check:version
+
+      - name: Verify generated files are up to date
+        run: git diff --exit-code skills/moot/scripts/moot.mjs THIRD_PARTY_NOTICES.md

@@ -311,3 +311,36 @@ test('the launcher runs from any location and node source', async () => {
   );
   expect(missing.stderr.trim().split('\n')).toHaveLength(1);
 });
+
+test('bin/moot has no embedded build-machine node path and bundled --version works standalone', async () => {
+  const root = repoRootDir();
+  const launcherText = await readFile(path.join(root, 'bin', 'moot'), 'utf8');
+  expect(launcherText).not.toContain('built_node');
+  expect(launcherText).not.toContain(os.homedir());
+
+  const isolated = await scratchDir('moot-standalone-');
+  const standalone = path.join(isolated, 'moot.mjs');
+  await cp(path.join(root, 'skills', 'moot', 'scripts', 'moot.mjs'), standalone);
+  const pkgVersion = (await readJson<PackageManifest>(path.join(root, 'package.json'))).version;
+
+  const res = await new Promise<RunResult>((resolve, reject) => {
+    const child = spawn(process.execPath, [standalone, '--version'], {
+      env: envWithoutMootNode(),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    child.stdout?.on('data', (c: string) => {
+      stdout += c;
+    });
+    child.stderr?.on('data', (c: string) => {
+      stderr += c;
+    });
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code, stdout, stderr }));
+  });
+  expect(res.code, res.stderr).toBe(0);
+  expect(res.stdout.trim()).toBe(pkgVersion);
+});

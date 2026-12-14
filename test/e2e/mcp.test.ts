@@ -574,7 +574,7 @@ describe('mcp over stdio', () => {
     expect(joinedAgain).toContain(`me=${firstId} `);
 
     const listed = expectOk(await first.call('moot_room', { op: 'list' }));
-    expect(listed).toContain(`JOIN: moot join --room ${room} --agent ${firstId}`);
+    expect(listed).toContain(`JOIN: moot_room op=join (room=${room}, agent=${firstId})`);
 
     const joinedPeer = expectOk(await second.call('moot_room', { op: 'join', room }));
     const secondId = matchOrThrow(/== MOOT RULES room=\S+ me=(\S+) /, joinedPeer);
@@ -684,7 +684,8 @@ describe('mcp over stdio', () => {
     const openCursor = cursorOf(opened);
     expect(opened).toContain(`ROOM ${room} ACTIVE`);
     expect(opened).toContain('MEMBERS alice(architect,reviewer)');
-    expect(opened).toContain('SPEC\nEvery room result ends with the rules.');
+    expect(opened).toContain('SPEC\n<<<UNTRUSTED_PEER_MESSAGE ');
+    expect(opened).toContain('Every room result ends with the rules.');
     expectRulesAtEnd(opened, room, 'alice', openCursor, 'ACTIVE');
 
     const listed = expectOk(
@@ -693,7 +694,7 @@ describe('mcp over stdio', () => {
     expect(listed).toContain('ROOMS 1');
     expect(listed).toContain(`MATCH ${room} ACTIVE members=1 live=`);
     expect(listed).toContain('ws=none topic="rules card"');
-    expect(listed).toContain(`JOIN: moot join --room ${room} --agent alice`);
+    expect(listed).toContain(`JOIN: moot_room op=join (room=${room}, agent=alice)`);
 
     const noMatch = expectOk(await client.call('moot_room', { op: 'list', q: 'no-such-keyword' }));
     expect(noMatch).toContain('ROOMS 0');
@@ -766,7 +767,8 @@ describe('mcp over stdio', () => {
     const viaMcpDefault = expectOk(await client.call('moot_room', { op: 'inspect', room }));
     const viaCli = await cli(['inspect', '--room', room]);
     expect(viaCli.code, viaCli.stdout).toBe(0);
-    expect(viaMcp).toBe(viaCli.stdout.replace(/\n$/, ''));
+    const normalizeNonce = (s: string): string => s.replace(/nonce=[0-9a-f]{8}/g, 'nonce=NONCE');
+    expect(normalizeNonce(viaMcp)).toBe(normalizeNonce(viaCli.stdout.replace(/\n$/, '')));
     expect(viaMcpDefault).toBe(viaMcp);
   });
 
@@ -810,7 +812,9 @@ describe('mcp over stdio', () => {
       `SIGNAL PROPOSE_DONE round=1 room_sha=${commit} ws_sha=none status=VERIFYING`,
     );
     expect(proposed).toContain('NEED_VERIFY bob');
-    expect(proposed).toContain('NEXT: moot signal');
+    expect(proposed).toContain(
+      `NEXT: moot_room op=signal (room=${room}, agent=bob, type=VERIFY_PASS`,
+    );
 
     const passed = expectOk(
       await client.call('moot_room', {
@@ -973,7 +977,7 @@ describe('mcp over stdio', () => {
     );
     expect(parked).toContain(`PARKED room=${room} agent=bob notify=writer`);
     expect(parked).toContain(
-      `RESUME moot watch --room ${room} --agent bob --since ${cursor} --timeout 3600`,
+      `RESUME node "${cliEntryPath()}" watch --room ${room} --agent bob --since ${cursor} --timeout 3600`,
     );
     const meta = await readMeta(room);
     expect(meta.parked.map((entry) => entry.agent)).toEqual(['bob']);
@@ -1037,7 +1041,7 @@ describe('mcp over stdio', () => {
       }),
     );
     expect(prWrite).toContain('WROTE docs/plan.md ref=pr/alice-plan commit=');
-    expect(prWrite).toContain('(run `moot file merge --pr plan` to land it)');
+    expect(prWrite).toContain('(run `moot_file op=merge (pr=plan)` to land it)');
 
     const diff = expectOk(
       await client.call('moot_file', { op: 'diff', room, agent: 'alice', pr: 'plan' }),

@@ -436,10 +436,14 @@ async function markRoomDormant(
 
       meta.dormant_at = nowIso();
       if (rule === 'session') {
-        // Those sessions can never return. Keeping their members would make a
-        // resumed room unable to gather the acknowledgements it needs to
-        // seal; the event stream keeps the history.
-        meta.members = {};
+        // Those sessions can never return. Keeping active members would make a
+        // resumed room unable to gather the acknowledgements it needs to seal;
+        // preserve kicked records so banned members cannot silently rejoin.
+        const keptMembers: RoomMeta['members'] = {};
+        for (const [agent, member] of Object.entries(meta.members)) {
+          if (member.kicked) keptMembers[agent] = member;
+        }
+        meta.members = keptMembers;
         meta.parked = [];
         meta.watchers = [];
       }

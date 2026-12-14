@@ -21,6 +21,7 @@ const ROOM_ID_RE = /^\d{8}-[a-z0-9][a-z0-9-]{0,63}$/;
 
 export interface LockOptions {
   timeoutMs?: number;
+  createParent?: boolean;
 }
 
 interface Owner {
@@ -102,7 +103,7 @@ async function writeOwner(lockPath: string, token: string, lstart: string | null
 }
 
 /** Returns this holder's token, or null when another holder owns the directory. */
-async function acquire(lockPath: string): Promise<string | null> {
+async function acquire(lockPath: string, createParent: boolean): Promise<string | null> {
   // Resolved before `mkdir`: a lock directory without `owner.json` is exactly
   // the shape a contender may reclaim after five seconds.
   const lstart = await selfLstart();
@@ -110,6 +111,9 @@ async function acquire(lockPath: string): Promise<string | null> {
     await mkdir(lockPath);
   } catch (err) {
     if (isErrno(err, 'EEXIST')) return null;
+    if (isErrno(err, 'ENOENT') && !createParent) {
+      throw new MootError('ROOM_NOT_FOUND', `room lock parent missing: ${path.dirname(lockPath)}`);
+    }
     throw err;
   }
   const token = randomBytes(16).toString('hex');
@@ -117,6 +121,9 @@ async function acquire(lockPath: string): Promise<string | null> {
     await writeOwner(lockPath, token, lstart);
   } catch (err) {
     await discardFailedAcquire(lockPath, token);
+    if (isErrno(err, 'ENOENT') && !createParent) {
+      throw new MootError('ROOM_NOT_FOUND', `room lock parent missing: ${path.dirname(lockPath)}`);
+    }
     throw err;
   }
   return token;
@@ -154,14 +161,16 @@ function stealGuardPath(lockPath: string): string {
 interface GuardOwner {
   pid: number;
   lstart: string | null;
+  token: string;
 }
 
 function parseGuard(value: unknown): GuardOwner | null {
   if (typeof value !== 'object' || value === null) return null;
-  const { pid, lstart } = value as Partial<GuardOwner>;
+  const { pid, lstart, token } = value as Partial<GuardOwner>;
   if (!Number.isInteger(pid) || (pid as number) <= 0) return null;
   if (lstart !== null && typeof lstart !== 'string') return null;
-  return { pid: pid as number, lstart: lstart ?? null };
+  if (token !== undefined && typeof token !== 'string') return null;
+  return { pid: pid as number, lstart: lstart ?? null, token: token ?? '' };
 }
 
 async function readGuard(guardPath: string): Promise<GuardOwner | null> {
@@ -189,7 +198,7 @@ async function guardProvablyGone(guardPath: string): Promise<boolean> {
  * one contender could rename a fresh lock that a competitor acquired after a
  * successful steal but before the loser's stale check was acted on.
  */
-async function takeStealGuard(lockPath: string): Promise<boolean> {
+async function takeStealGuard(lockPath: string): Promise<string | null> {
   const guard = stealGuardPath(lockPath);
   const lstart = await selfLstart();
   let handle: FileHandle;
@@ -198,29 +207,35 @@ async function takeStealGuard(lockPath: string): Promise<boolean> {
   } catch (err) {
     if (!isErrno(err, 'EEXIST')) throw err;
     if (await guardProvablyGone(guard)) {
+      const aside = `${guard}.stale-${process.pid}-${randomBytes(6).toString('hex')}`;
       try {
-        await rm(guard, { force: true });
+        await rename(guard, aside);
+        await rm(aside, { force: true });
       } catch {
-        // The next round retries.
+        // Lost the reclaim race or already removed; the next round retries.
       }
     }
-    return false;
+    return null;
   }
+  const token = randomBytes(16).toString('hex');
   try {
-    const holder: GuardOwner = { pid: process.pid, lstart };
+    const holder: GuardOwner = { pid: process.pid, lstart, token };
     await handle.writeFile(`${JSON.stringify(holder)}\n`, 'utf8');
-    return true;
+    return token;
   } catch (err) {
-    await dropStealGuard(lockPath);
+    await rm(guard, { force: true }).catch(() => {});
     throw err;
   } finally {
     await handle.close();
   }
 }
 
-async function dropStealGuard(lockPath: string): Promise<void> {
+async function dropStealGuard(lockPath: string, token: string): Promise<void> {
+  const guard = stealGuardPath(lockPath);
   try {
-    await rm(stealGuardPath(lockPath), { force: true });
+    const holder = await readGuard(guard);
+    if (holder === null || holder.token !== token) return;
+    await rm(guard, { force: true });
   } catch {
     // A guard that cannot be removed is reclaimed by age later.
   }
@@ -232,7 +247,8 @@ async function dropStealGuard(lockPath: string): Promise<void> {
  */
 async function stealStaleLock(lockPath: string): Promise<boolean> {
   if (!(await ownerProvablyGone(lockPath))) return false;
-  if (!(await takeStealGuard(lockPath))) return false;
+  const guardToken = await takeStealGuard(lockPath);
+  if (guardToken === null) return false;
   try {
     // Re-check under the guard: no other contender can steal while we hold
     // it, so a fresh lock cannot appear between this check and the rename.
@@ -252,7 +268,7 @@ async function stealStaleLock(lockPath: string): Promise<boolean> {
     }
     return true;
   } finally {
-    await dropStealGuard(lockPath);
+    await dropStealGuard(lockPath, guardToken);
   }
 }
 
@@ -262,11 +278,14 @@ export async function withLock<T>(
   opts: LockOptions = {},
 ): Promise<T> {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  await mkdir(path.dirname(lockPath), { recursive: true });
+  const createParent = opts.createParent !== false;
+  if (createParent) {
+    await mkdir(path.dirname(lockPath), { recursive: true });
+  }
 
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const token = await acquire(lockPath);
+    const token = await acquire(lockPath, createParent);
     if (token !== null) {
       try {
         return await fn();
@@ -296,7 +315,7 @@ export async function withRoomLock<T>(
   } catch {
     throw new MootError('ROOM_NOT_FOUND', `room ${roomId} does not exist`);
   }
-  return withLock(lockPath, fn, opts);
+  return withLock(lockPath, fn, { ...opts, createParent: false });
 }
 
 export function withRegistryLock<T>(fn: () => Promise<T>, opts?: LockOptions): Promise<T> {

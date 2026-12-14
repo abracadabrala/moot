@@ -15,9 +15,10 @@ import { withRoomLock } from '../core/lock';
 import { markSeen, readSeen } from '../core/messages';
 import { roomGitDir } from '../core/paths';
 import { isPidAlive, procIdentity } from '../core/proc';
-import { registryRequire } from '../core/registry';
-import { escapeUntrusted, formatAge, renderEvents } from '../core/render';
+import { registryRequire, registryUpdate } from '../core/registry';
+import { escapeUntrusted, formatAge, newNonce, renderEvents, wrapUntrusted } from '../core/render';
 import {
+  activeMembers,
   addMember,
   isMember,
   leaseAgeSec,
@@ -27,11 +28,12 @@ import {
   touchLease,
 } from '../core/room';
 import { rulesCard } from '../core/rules';
-import { deriveState, resolveAgent } from '../core/state';
+import { deriveState, invalidateDormantRound, resolveAgent } from '../core/state';
 import { appendEvent, REFS, readEvents, streamTip } from '../core/stream';
 import { parseCommit } from '../core/trailers';
 import type { Io, Member, RoomMeta, Watcher } from '../types';
 
+const NONCE = newNonce();
 const DEFAULT_N = 8;
 const JOIN_BODY_CHARS = 1200;
 const INDEX_LIMIT = 40;
@@ -44,12 +46,6 @@ function usage(message: string): never {
 /** Peer text is escaped before display; a line break never splits a record. */
 function field(value: string): string {
   return escapeUntrusted(value).replace(/\r\n|\n|\r/g, ' ');
-}
-
-function specLines(spec: string): string[] {
-  const lines = spec.split(/\r\n|\n|\r/).map((line) => escapeUntrusted(line));
-  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
-  return lines;
 }
 
 async function isLiveWatcher(watcher: Watcher): Promise<boolean> {
@@ -99,6 +95,7 @@ function commitBody(raw: string): string {
 interface JoinOutcome {
   meta: RoomMeta;
   status: RoomMeta['status'];
+  invalidated: boolean;
   observer: boolean;
   cursor: string;
   unread: number;
@@ -133,11 +130,6 @@ export async function run(argv: string[], io: Io): Promise<number> {
   const n = optInt(parsed, 'n') ?? DEFAULT_N;
   if (n < 1) usage('option --n expects a positive integer');
 
-  // recordSession wakes a dormant room under the lock before this join takes
-  // it; the state the join started in decides whether that wake prunes members.
-  const startedDormant = (await loadMeta(room)).dormant_at !== null;
-  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
-
   const git = new Git(roomGitDir(room));
 
   const outcome = await withRoomLock(room, async (): Promise<JoinOutcome> => {
@@ -154,17 +146,29 @@ export async function run(argv: string[], io: Io): Promise<number> {
     if (state.status === 'SEALED') {
       throw new MootError('ROOM_SEALED', `room ${room} is sealed`);
     }
+    if (meta.members[agent]?.kicked === true) {
+      throw new MootError('KICKED', `agent ${agent} was kicked from room ${room}`);
+    }
 
     // join is the only way into a dormant room. When it wakes one, it keeps
     // only the members the engine has heard from, so the resumed room can
-    // still gather the acknowledgements it needs to seal.
+    // still gather the acknowledgements it needs to seal. If that drops every
+    // active member of a verifying/closing room, invalidate the stalled round
+    // so the waking joiner can resume work instead of becoming a read-only observer.
     let changed = false;
-    if (startedDormant) {
+    let invalidated = false;
+    const wasDormant = meta.dormant_at !== null;
+    if (wasDormant) {
       changed = await dropUnheardMembers(room, meta, dormantIdleMs());
-    }
-    if (meta.dormant_at !== null) {
       meta.dormant_at = null;
       changed = true;
+      if (
+        activeMembers(meta).length === 0 &&
+        (state.status === 'VERIFYING' || state.status === 'CLOSING')
+      ) {
+        state.status = await invalidateDormantRound(git, meta, state);
+        invalidated = true;
+      }
     }
 
     const existing = isMember(meta, agent);
@@ -185,6 +189,10 @@ export async function run(argv: string[], io: Io): Promise<number> {
       state.status === 'ACTIVE'
     ) {
       meta.members[agent].role = roleOpt;
+      changed = true;
+    }
+    if (meta.parked.some((entry) => entry.agent === agent)) {
+      meta.parked = meta.parked.filter((entry) => entry.agent !== agent);
       changed = true;
     }
     if (changed) await saveMeta(meta);
@@ -244,7 +252,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
       displayed,
       bodies,
       { maxBodyChars: JOIN_BODY_CHARS, maxTotalChars: Number.MAX_SAFE_INTEGER },
-      { room, maxHops: meta.max_hops },
+      { room, maxHops: meta.max_hops, mcp: io.mcp !== undefined },
     );
 
     // Only what the recap actually delivered is marked seen; messages beyond
@@ -253,6 +261,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
     return {
       meta,
       status: state.status,
+      invalidated,
       observer: meta.members[agent].observer,
       cursor,
       unread: unseen.length,
@@ -261,14 +270,31 @@ export async function run(argv: string[], io: Io): Promise<number> {
     };
   });
 
+  if (outcome.invalidated) {
+    await registryUpdate(room, {
+      status: outcome.status,
+      updated_at: outcome.meta.updated_at,
+    });
+  }
+
   if (outcome.delivered.length > 0) {
     await markSeen(room, agent, outcome.delivered);
+  }
+  if (io.sessionPid !== undefined) {
+    await recordSession(room, agent, io.sessionPid, { wake: false });
   }
 
   io.out(`ROOM ${room} ${outcome.status}`);
   if (outcome.observer) io.out(`JOINED_AS_OBSERVER state=${outcome.status}`);
   io.out('SPEC');
-  for (const line of specLines(outcome.meta.spec)) io.out(line);
+  for (const line of wrapUntrusted(
+    'MESSAGE',
+    { from: 'spec', id: room },
+    outcome.meta.spec,
+    NONCE,
+  )) {
+    io.out(line);
+  }
 
   const cells: string[] = [];
   for (const name of Object.keys(outcome.meta.members).sort()) {

@@ -240,10 +240,16 @@ function sessionPids(raw: string): number[] {
  * pids are kept. The same call wakes a dormant room; because every MCP room
  * operation records a session, any activity by a member wakes it.
  */
-export async function recordSession(id: string, agent: string, pid: number): Promise<void> {
+export async function recordSession(
+  id: string,
+  agent: string,
+  pid: number,
+  opts?: { wake?: boolean },
+): Promise<void> {
   assertRoomId(id);
   assertAgentId(agent);
   if (!Number.isInteger(pid) || pid <= 0) return;
+  if (!(await roomExists(id))) return;
 
   try {
     const file = sessionPath(id, agent);
@@ -261,20 +267,25 @@ export async function recordSession(id: string, agent: string, pid: number): Pro
         await rm(tmp, { force: true });
         throw err;
       }
+    } else {
+      const now = new Date();
+      await utimes(file, now, now);
     }
   } catch {
     // The session file only decides when GC may mark the room dormant.
   }
 
-  await wakeRoom(id);
+  if (opts?.wake !== false) {
+    await wakeRoom(id, agent);
+  }
 }
 
 /**
  * Clearing `dormant_at` is best effort and always runs under the room lock,
  * so it never races a GC pass that is marking the room dormant. A missing
- * room is not an error: the caller's operation reports that itself.
+ * room or non-member caller is a no-op: the caller's operation reports that itself.
  */
-async function wakeRoom(id: string): Promise<void> {
+async function wakeRoom(id: string, agent: string): Promise<void> {
   try {
     await withRoomLock(id, async () => {
       let meta: RoomMeta;
@@ -284,6 +295,8 @@ async function wakeRoom(id: string): Promise<void> {
         return;
       }
       if (meta.dormant_at === null) return;
+      const member = meta.members[agent];
+      if (member === undefined || member.kicked) return;
       meta.dormant_at = null;
       await saveMeta(meta);
     });
@@ -340,7 +353,12 @@ export async function registerWatcher(id: string, w: Watcher): Promise<void> {
   assertRoomId(id);
   assertAgentId(w.agent);
   await mutateMeta(id, (meta) => {
-    meta.watchers = [...meta.watchers.filter((other) => other.pid !== w.pid), { ...w }];
+    const existing = meta.watchers.find((other) => other.pid === w.pid);
+    const entry =
+      existing !== undefined && w.lstart === '' && existing.lstart !== ''
+        ? { ...w, lstart: existing.lstart }
+        : { ...w };
+    meta.watchers = [...meta.watchers.filter((other) => other.pid !== w.pid), entry];
     return true;
   });
 }

@@ -8,11 +8,12 @@ import {
 import { MootError } from '../core/errors';
 import { finalizePurge } from '../core/gc';
 import { Git } from '../core/git';
-import { short } from '../core/ids';
+import { signalAckNext, signalVerifyNext } from '../core/hints';
+import { nowIso, short } from '../core/ids';
 import { notifyParked } from '../core/notify';
 import { roomGitDir } from '../core/paths';
 import { registryRequire, registryUpdate } from '../core/registry';
-import { recordSession, roomExists } from '../core/room';
+import { clearParked, recordSession, roomExists } from '../core/room';
 import { resolveAgent, type SignalInput, type SignalResult, signal } from '../core/state';
 import { streamTip } from '../core/stream';
 import type { Io } from '../types';
@@ -40,7 +41,9 @@ function usage(message: string): never {
  */
 export async function finishSignal(room: string, result: SignalResult, io: Io): Promise<void> {
   // The registry entry is a cache for `list`; the control chain is the truth.
-  await registryUpdate(room, { status: result.status }).catch(() => undefined);
+  await registryUpdate(room, { status: result.status, updated_at: nowIso() }).catch(
+    () => undefined,
+  );
 
   // The last event this command appended carries the new cursor; an
   // idempotent no-op reports the current tip. Read before a purge.
@@ -60,27 +63,28 @@ export async function finishSignal(room: string, result: SignalResult, io: Io): 
 
   if (result.needVerify.length > 0) {
     io.out(`NEED_VERIFY ${result.needVerify.join(' ')}`);
-    const verifier = result.needVerify[0];
-    const wsFlag =
-      result.wsSha === null
-        ? ''
-        : ` --ws-sha ${short(result.wsSha)}${result.wsDirty ? ' --ws-dirty' : ''}`;
     io.out(
-      `NEXT: moot signal --room ${room} --agent ${verifier} --type VERIFY_PASS --room-sha ${short(
+      signalVerifyNext(
+        io,
+        room,
+        result.needVerify[0],
         result.roomSha,
-      )}${wsFlag} --summary "<evidence>"`,
+        result.wsSha,
+        result.wsDirty,
+      ),
     );
   }
   if (result.needAck.length > 0) {
     io.out(`NEED_ACK ${result.needAck.join(' ')}`);
-    io.out(`NEXT: moot signal --room ${room} --agent <you> --type ACK_STOP`);
+    io.out(signalAckNext(io, room));
   }
 
   await notifyParked(room, result.events);
   if (result.sealed) {
     const purge = await finalizePurge(room);
     const purged = !(await roomExists(room));
-    io.out(`SEALED room=${room} purged=${purged} watchers_reaped=${purge.reaped.length}`);
+    const totalReaped = purge.reaped.length + purge.terminated.length;
+    io.out(`SEALED room=${room} purged=${purged} watchers_reaped=${totalReaped}`);
   }
 }
 
@@ -98,7 +102,6 @@ export async function run(argv: string[], io: Io): Promise<number> {
   }
 
   await registryRequire(room);
-  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
   const result = await signal({
     room,
     agent,
@@ -110,6 +113,10 @@ export async function run(argv: string[], io: Io): Promise<number> {
     issue: optString(parsed, 'issue'),
     solo,
   });
+  if (!result.sealed) {
+    await clearParked(room, agent).catch(() => {});
+    if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
+  }
 
   await finishSignal(room, result, io);
   return 0;

@@ -36,7 +36,9 @@ Moot defends against the first two. It cannot defend against the third; see
 **The honest limit: Moot enforces the protocol, not the shell.** An agent that runs `git` or
 `rm` against `~/.moot` directly, or edits room files on disk, can break every guarantee above.
 The hard stop protects against protocol-level unilateral action, not against a hostile process
-with the same user rights. See [The honest limit](#the-honest-limit).
+with the same user rights. Likewise, `to: <peer>` filters `join` and `watch` feeds for focus,
+not confidentiality: any caller with room access can still read all room messages via `show` or
+`inspect`. See [The honest limit](#the-honest-limit).
 
 ## In scope
 

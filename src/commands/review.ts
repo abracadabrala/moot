@@ -1,4 +1,3 @@
-import { readFile } from 'node:fs/promises';
 import type { ParsedArgs } from '../args';
 import {
   assertKnownOpts,
@@ -15,20 +14,10 @@ import { registryRequire } from '../core/registry';
 import { recordSession } from '../core/room';
 import { resolveAgent } from '../core/state';
 import type { Io } from '../types';
+import { readFileBounded, readStdinBounded } from './_input';
 
-async function readStdin(): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
-  return Buffer.concat(chunks).toString('utf8');
-}
-
-async function readBodyFile(file: string): Promise<string> {
-  try {
-    return await readFile(file, 'utf8');
-  } catch {
-    throw new MootError('FILE_NOT_FOUND', `cannot read ${file}`);
-  }
-}
+const MAX_BODY_CHARS = 16_000;
+const MAX_BODY_BYTES = MAX_BODY_CHARS * 4;
 
 async function readBody(parsed: ParsedArgs): Promise<string> {
   const inline = optString(parsed, 'body');
@@ -39,12 +28,19 @@ async function readBody(parsed: ParsedArgs): Promise<string> {
   if (inline !== undefined && file !== undefined) {
     throw new MootError('USAGE', '--body and --body-file are mutually exclusive');
   }
+  const limit = {
+    maxBytes: MAX_BODY_BYTES,
+    errorCode: 'BODY_TOO_LARGE' as const,
+    errorMessage: `review body must be at most ${MAX_BODY_CHARS} characters`,
+  };
   if (file === undefined) {
     if (inline === undefined) return '';
-    return inline === '-' ? readStdin() : inline;
+    return inline === '-' ? (await readStdinBounded(limit)).toString('utf8') : inline;
   }
-  if (file === '-') return readStdin();
-  return readBodyFile(file);
+  if (file === '-') return (await readStdinBounded(limit)).toString('utf8');
+  return (
+    await readFileBounded(file, { ...limit, notFoundMessage: `cannot read ${file}` })
+  ).toString('utf8');
 }
 
 function requireOpt(parsed: ParsedArgs, key: string): string {
@@ -77,10 +73,10 @@ export async function run(argv: string[], io: Io): Promise<number> {
   const reply = replyOpt(parsed);
 
   await registryRequire(room);
-  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
   const body = await readBody(parsed);
 
   const result = await reviewCommit({ room, agent, sha, verdict, body, reply });
+  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
   await notifyParked(room, [result.event]);
 
   io.out(

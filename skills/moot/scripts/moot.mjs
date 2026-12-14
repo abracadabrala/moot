@@ -7255,9 +7255,6 @@ var require_dist = __commonJS({
   }
 });
 
-// src/cli.ts
-import { readFileSync as readFileSync3 } from "node:fs";
-
 // src/core/errors.ts
 var MootError = class extends Error {
   code;
@@ -7408,7 +7405,7 @@ var SCRUBBED_ENV = [
   "GIT_ALTERNATE_OBJECT_DIRECTORIES",
   "GIT_NAMESPACE"
 ];
-var cachedEmptyTree = null;
+var cachedEmptyTrees = /* @__PURE__ */ new Map();
 function oneLine(text) {
   return text.split("\n").find((line) => line.trim() !== "")?.trim() ?? "";
 }
@@ -7423,6 +7420,7 @@ function gitEnv(extra) {
   const env = { ...process.env };
   for (const key of SCRUBBED_ENV) delete env[key];
   env.GIT_CONFIG_NOSYSTEM = "1";
+  env.GIT_CONFIG_GLOBAL = "/dev/null";
   env.GIT_TERMINAL_PROMPT = "0";
   if (extra !== void 0) Object.assign(env, extra);
   return env;
@@ -7510,9 +7508,10 @@ var Git = class _Git {
   exec(args, opts) {
     return execGit([`--git-dir=${this.dir}`, ...CONFIG_ARGS, ...args], opts);
   }
-  /** The empty tree, written into the object database and cached per process. */
+  /** The empty tree, written into this repository's object database and cached per repo. */
   async emptyTree() {
-    if (cachedEmptyTree !== null) return cachedEmptyTree;
+    const cached2 = cachedEmptyTrees.get(this.dir);
+    if (cached2 !== void 0) return cached2;
     const { code, stdout, stderr } = await this.run(
       ["hash-object", "-t", "tree", "-w", "--stdin"],
       {
@@ -7521,7 +7520,7 @@ var Git = class _Git {
     );
     const sha = stdout.trim();
     if (code !== 0 || !SHA.test(sha)) throw gitError("hash-object -t tree", stderr || stdout);
-    cachedEmptyTree = sha;
+    cachedEmptyTrees.set(this.dir, sha);
     return sha;
   }
   async revParse(ref) {
@@ -7981,8 +7980,9 @@ function headerLine(ev, full, maxHops, superseded) {
   }
   return `--- ${ev.kind.toUpperCase()} ${oneLine2(ev.id)} from=${from} to=${to} type=${oneLine2(ev.type)} at=${at}`;
 }
-function truncationHint(dropped, room, id) {
-  const target = room === void 0 ? `moot show --id ${oneLine2(id)}` : `moot show --room ${oneLine2(room)} --id ${oneLine2(id)}`;
+function truncationHint(dropped, room, id, mcp) {
+  const safeId = oneLine2(id);
+  const target = mcp ? room === void 0 ? `moot_msg op=show (id=${safeId})` : `moot_msg op=show (room=${oneLine2(room)}, id=${safeId})` : room === void 0 ? `moot show --id ${safeId}` : `moot show --room ${oneLine2(room)} --id ${safeId}`;
   return `[truncated ${dropped} chars: ${target}]`;
 }
 function safeCut(text, keep) {
@@ -7993,7 +7993,7 @@ function safeCut(text, keep) {
   const splitsPair = before >= 55296 && before <= 56319 && after >= 56320 && after <= 57343;
   return splitsPair ? at - 1 : at;
 }
-function bodyBlock(ev, body, maxBodyChars, remaining, room) {
+function bodyBlock(ev, body, maxBodyChars, remaining, room, mcp) {
   const open4 = markerOpen({ from: ev.from, id: ev.id });
   const close = markerClose();
   const overhead = open4.length + 1 + close.length + 1;
@@ -8003,7 +8003,7 @@ function bodyBlock(ev, body, maxBodyChars, remaining, room) {
   for (let attempt = 0; attempt < 16; attempt++) {
     const cut = keep < escaped.length;
     const lines = cut ? splitLines(escaped.slice(0, keep)) : splitLines(escaped);
-    const hint = cut ? [truncationHint(escaped.length - keep, room, ev.id)] : [];
+    const hint = cut ? [truncationHint(escaped.length - keep, room, ev.id, mcp)] : [];
     const cost = lines.reduce((sum, line) => sum + line.length + 1, 0) + hint.reduce((sum, line) => sum + line.length + 1, 0);
     if (overhead + cost <= remaining) return [open4, ...lines, close, ...hint];
     if (keep === 0) return null;
@@ -8028,7 +8028,8 @@ function renderEvents(evs, bodies, caps, ctx = {}) {
       bodies.get(ev.id) ?? "",
       caps.maxBodyChars,
       caps.maxTotalChars - used,
-      ctx.room
+      ctx.room,
+      ctx.mcp
     );
     if (block === null) continue;
     for (const line of block) {
@@ -8145,12 +8146,15 @@ async function writeOwner(lockPath, token, lstart) {
 `);
   await rename(temp, target);
 }
-async function acquire(lockPath) {
+async function acquire(lockPath, createParent) {
   const lstart = await selfLstart();
   try {
     await mkdir(lockPath);
   } catch (err) {
     if (isErrno(err, "EEXIST")) return null;
+    if (isErrno(err, "ENOENT") && !createParent) {
+      throw new MootError("ROOM_NOT_FOUND", `room lock parent missing: ${path3.dirname(lockPath)}`);
+    }
     throw err;
   }
   const token = randomBytes4(16).toString("hex");
@@ -8158,6 +8162,9 @@ async function acquire(lockPath) {
     await writeOwner(lockPath, token, lstart);
   } catch (err) {
     await discardFailedAcquire(lockPath, token);
+    if (isErrno(err, "ENOENT") && !createParent) {
+      throw new MootError("ROOM_NOT_FOUND", `room lock parent missing: ${path3.dirname(lockPath)}`);
+    }
     throw err;
   }
   return token;
@@ -8183,10 +8190,11 @@ function stealGuardPath(lockPath) {
 }
 function parseGuard(value) {
   if (typeof value !== "object" || value === null) return null;
-  const { pid, lstart } = value;
+  const { pid, lstart, token } = value;
   if (!Number.isInteger(pid) || pid <= 0) return null;
   if (lstart !== null && typeof lstart !== "string") return null;
-  return { pid, lstart: lstart ?? null };
+  if (token !== void 0 && typeof token !== "string") return null;
+  return { pid, lstart: lstart ?? null, token: token ?? "" };
 }
 async function readGuard(guardPath) {
   try {
@@ -8215,34 +8223,42 @@ async function takeStealGuard(lockPath) {
   } catch (err) {
     if (!isErrno(err, "EEXIST")) throw err;
     if (await guardProvablyGone(guard)) {
+      const aside = `${guard}.stale-${process.pid}-${randomBytes4(6).toString("hex")}`;
       try {
-        await rm(guard, { force: true });
+        await rename(guard, aside);
+        await rm(aside, { force: true });
       } catch {
       }
     }
-    return false;
+    return null;
   }
+  const token = randomBytes4(16).toString("hex");
   try {
-    const holder = { pid: process.pid, lstart };
+    const holder = { pid: process.pid, lstart, token };
     await handle.writeFile(`${JSON.stringify(holder)}
 `, "utf8");
-    return true;
+    return token;
   } catch (err) {
-    await dropStealGuard(lockPath);
+    await rm(guard, { force: true }).catch(() => {
+    });
     throw err;
   } finally {
     await handle.close();
   }
 }
-async function dropStealGuard(lockPath) {
+async function dropStealGuard(lockPath, token) {
+  const guard = stealGuardPath(lockPath);
   try {
-    await rm(stealGuardPath(lockPath), { force: true });
+    const holder = await readGuard(guard);
+    if (holder === null || holder.token !== token) return;
+    await rm(guard, { force: true });
   } catch {
   }
 }
 async function stealStaleLock(lockPath) {
   if (!await ownerProvablyGone(lockPath)) return false;
-  if (!await takeStealGuard(lockPath)) return false;
+  const guardToken = await takeStealGuard(lockPath);
+  if (guardToken === null) return false;
   try {
     if (!await ownerProvablyGone(lockPath)) return false;
     const aside = `${lockPath}.stale-${process.pid}-${randomBytes4(6).toString("hex")}`;
@@ -8258,15 +8274,18 @@ async function stealStaleLock(lockPath) {
     }
     return true;
   } finally {
-    await dropStealGuard(lockPath);
+    await dropStealGuard(lockPath, guardToken);
   }
 }
 async function withLock(lockPath, fn, opts = {}) {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  await mkdir(path3.dirname(lockPath), { recursive: true });
+  const createParent = opts.createParent !== false;
+  if (createParent) {
+    await mkdir(path3.dirname(lockPath), { recursive: true });
+  }
   const deadline = Date.now() + timeoutMs;
   for (; ; ) {
-    const token = await acquire(lockPath);
+    const token = await acquire(lockPath, createParent);
     if (token !== null) {
       try {
         return await fn();
@@ -8290,7 +8309,7 @@ async function withRoomLock(roomId, fn, opts) {
   } catch {
     throw new MootError("ROOM_NOT_FOUND", `room ${roomId} does not exist`);
   }
-  return withLock(lockPath, fn, opts);
+  return withLock(lockPath, fn, { ...opts, createParent: false });
 }
 function withRegistryLock(fn, opts) {
   return withLock(registryLockPath(), fn, opts);
@@ -8460,10 +8479,11 @@ function sessionPids(raw) {
   }
   return pids;
 }
-async function recordSession(id, agent, pid) {
+async function recordSession(id, agent, pid, opts) {
   assertRoomId(id);
   assertAgentId(agent);
   if (!Number.isInteger(pid) || pid <= 0) return;
+  if (!await roomExists(id)) return;
   try {
     const file = sessionPath(id, agent);
     const pids = sessionPids(await readFile2(file, "utf8").catch(() => ""));
@@ -8481,12 +8501,17 @@ async function recordSession(id, agent, pid) {
         await rm2(tmp, { force: true });
         throw err;
       }
+    } else {
+      const now = /* @__PURE__ */ new Date();
+      await utimes(file, now, now);
     }
   } catch {
   }
-  await wakeRoom(id);
+  if (opts?.wake !== false) {
+    await wakeRoom(id, agent);
+  }
 }
-async function wakeRoom(id) {
+async function wakeRoom(id, agent) {
   try {
     await withRoomLock(id, async () => {
       let meta2;
@@ -8496,6 +8521,8 @@ async function wakeRoom(id) {
         return;
       }
       if (meta2.dormant_at === null) return;
+      const member = meta2.members[agent];
+      if (member === void 0 || member.kicked) return;
       meta2.dormant_at = null;
       await saveMeta(meta2);
     });
@@ -8536,7 +8563,9 @@ async function registerWatcher(id, w) {
   assertRoomId(id);
   assertAgentId(w.agent);
   await mutateMeta(id, (meta2) => {
-    meta2.watchers = [...meta2.watchers.filter((other) => other.pid !== w.pid), { ...w }];
+    const existing = meta2.watchers.find((other) => other.pid === w.pid);
+    const entry = existing !== void 0 && w.lstart === "" && existing.lstart !== "" ? { ...w, lstart: existing.lstart } : { ...w };
+    meta2.watchers = [...meta2.watchers.filter((other) => other.pid !== w.pid), entry];
     return true;
   });
 }
@@ -8554,6 +8583,17 @@ async function setParked(id, p) {
   assertAgentId(p.agent);
   const applied = await mutateMeta(id, (meta2) => {
     meta2.parked = [...meta2.parked.filter((other) => other.agent !== p.agent), { ...p }];
+    return true;
+  });
+  if (!applied) throw new MootError("ROOM_NOT_FOUND", `no such room: ${id}`);
+}
+async function clearParked(id, agent) {
+  assertRoomId(id);
+  assertAgentId(agent);
+  const applied = await mutateMeta(id, (meta2) => {
+    const kept = meta2.parked.filter((other) => other.agent !== agent);
+    if (kept.length === meta2.parked.length) return false;
+    meta2.parked = kept;
     return true;
   });
   if (!applied) throw new MootError("ROOM_NOT_FOUND", `no such room: ${id}`);
@@ -8649,6 +8689,32 @@ var WAKE_CONTROL_TYPES = /* @__PURE__ */ new Set([
 ]);
 function streamTip(git) {
   return git.revParse(REFS.stream);
+}
+async function readSingleEvent(git, sha) {
+  if (sha === null) return null;
+  const objects = await git.catFileBatch([sha]);
+  const object3 = objects[0];
+  if (object3 === void 0) return null;
+  return eventFromCommit(object3.sha, commitMessage(object3.content));
+}
+async function validateCursor(git, since) {
+  if (since === "ALL" || since === "none") return;
+  const tip = await streamTip(git);
+  if (tip === null) throw badCursor(since);
+  const normalized = since.toLowerCase();
+  if (normalized === tip) return;
+  if (!HEX_PREFIX.test(normalized)) throw badCursor(since);
+  const cursor = await git.revParse(`${normalized}^{commit}`);
+  if (cursor === null || !shaMatches(cursor, normalized)) {
+    const events = await readChain(git);
+    if (!events.some((event) => shaMatches(event.sha, since))) throw badCursor(since);
+    return;
+  }
+  if (cursor === tip) return;
+  const check = await git.run(["merge-base", "--is-ancestor", cursor, tip]);
+  if (check.code === 0) return;
+  if (check.code === 1) throw badCursor(since);
+  throw gitFailure("merge-base", check.stderr);
 }
 function eventTrailers(ev) {
   const trailers = {
@@ -9330,17 +9396,17 @@ async function signal(input) {
     const effective = drifted ? "ACTIVE" : state.status;
     switch (input.type) {
       case "PROPOSE_DONE":
-        return proposeDone(git, meta2, state, effective, input);
+        return proposeDone(git, meta2, state, effective, drifted, input);
       case "VERIFY_PASS":
         return verifyPass(git, meta2, state, drifted, input, lastRejection);
       case "VERIFY_REJECT":
-        return verifyReject(git, meta2, state, effective, input, lastRejection);
+        return verifyReject(git, meta2, state, effective, drifted, input, lastRejection);
       case "ACK_STOP":
         return ackStop(git, meta2, state, effective, input);
     }
   });
 }
-async function proposeDone(git, meta2, state, effective, input) {
+async function proposeDone(git, meta2, state, effective, drifted, input) {
   if (effective !== "ACTIVE") {
     throw new MootError("WRONG_STATE", `PROPOSE_DONE needs ACTIVE, the room is ${effective}`);
   }
@@ -9389,6 +9455,23 @@ async function proposeDone(git, meta2, state, effective, input) {
   }
   const round = state.round + 1;
   const log = new ControlLog(git);
+  if (drifted && state.verify !== null) {
+    await log.append({
+      type: "ROUND_INVALIDATED",
+      from: "engine",
+      to: state.verify.proposer,
+      reply: true,
+      summary: `round ${state.round} invalidated: the proposed snapshot changed`,
+      round: state.round,
+      roomSha: fullRoomSha(state.verify),
+      wsSha: state.verify.ws_sha,
+      wsBranch: state.verify.ws_branch,
+      wsTarget: state.verify.ws_target,
+      dirty: false,
+      issue: null,
+      statusAfter: "ACTIVE"
+    });
+  }
   const base = {
     round,
     roomSha: mainTip,
@@ -9587,7 +9670,22 @@ async function verifyPass(git, meta2, state, drifted, input, lastRejection) {
     events: log.events
   });
 }
-async function verifyReject(git, meta2, state, effective, input, lastRejection) {
+async function verifyReject(git, meta2, state, effective, drifted, input, lastRejection) {
+  if (drifted && state.verify !== null) {
+    await invalidateRound(
+      git,
+      meta2,
+      state,
+      input,
+      `round ${state.round} invalidated: the proposed snapshot changed`
+    );
+    throw wrongVerifyState(
+      "VERIFY_REJECT",
+      "ACTIVE",
+      { ...state, status: "ACTIVE", verify: null },
+      { type: "ROUND_INVALIDATED", round: state.round }
+    );
+  }
   if (effective !== "VERIFYING" || state.verify === null) {
     throw wrongVerifyState("VERIFY_REJECT", effective, state, lastRejection);
   }
@@ -9718,7 +9816,7 @@ async function kick(room, agent, by, reason) {
   return withRoomLock(room, async () => {
     const meta2 = await loadMeta(room);
     const git = new Git(roomGitDir(room));
-    const { state } = await foldControl(git, meta2);
+    const { state, drifted } = await foldControl(git, meta2);
     if (state.status === "SEALED") {
       throw new MootError("ROOM_SEALED", `room ${room} is sealed`);
     }
@@ -9731,6 +9829,27 @@ async function kick(room, agent, by, reason) {
     const verify = state.verify;
     const summary = reason.trim() === "" ? `member ${agent} removed by a human` : reason;
     const log = new ControlLog(git);
+    let status = state.status;
+    let effectiveVerify = verify;
+    if (drifted && status === "VERIFYING" && verify !== null) {
+      await log.append({
+        type: "ROUND_INVALIDATED",
+        from: "engine",
+        to: verify.proposer,
+        reply: true,
+        summary: `round ${state.round} invalidated: the proposed snapshot changed`,
+        round: state.round,
+        roomSha: fullRoomSha(verify),
+        wsSha: verify.ws_sha,
+        wsBranch: verify.ws_branch,
+        wsTarget: verify.ws_target,
+        dirty: false,
+        issue: null,
+        statusAfter: "ACTIVE"
+      });
+      status = "ACTIVE";
+      effectiveVerify = null;
+    }
     await log.append({
       type: "MEMBER_KICK",
       from: by,
@@ -9744,12 +9863,31 @@ async function kick(room, agent, by, reason) {
       wsTarget: null,
       dirty: false,
       issue: null,
-      statusAfter: state.status
+      statusAfter: status
     });
-    let status = state.status;
-    if (status === "VERIFYING" && verify !== null) {
-      const verifiers = requiredVerifiers(meta2, state);
-      if (verifiers.every((name) => verify.passes.includes(name))) {
+    if (status === "VERIFYING" && effectiveVerify !== null) {
+      const currentVerify = effectiveVerify;
+      const verifiers = requiredVerifiers(meta2, { ...state, verify: currentVerify });
+      const allPassed = verifiers.every((name) => currentVerify.passes.includes(name));
+      if (verifiers.length === 0 && currentVerify.passes.length === 0) {
+        await log.append({
+          type: "ROUND_INVALIDATED",
+          from: "engine",
+          to: currentVerify.proposer,
+          reply: true,
+          summary: `round ${state.round} invalidated: no required verifier remains after kicking ${agent}`,
+          round: state.round,
+          roomSha: fullRoomSha(currentVerify),
+          wsSha: currentVerify.ws_sha,
+          wsBranch: currentVerify.ws_branch,
+          wsTarget: currentVerify.ws_target,
+          dirty: false,
+          issue: null,
+          statusAfter: "ACTIVE"
+        });
+        status = "ACTIVE";
+        effectiveVerify = null;
+      } else if (allPassed) {
         await log.append({
           type: "CLOSING",
           from: "engine",
@@ -9757,10 +9895,10 @@ async function kick(room, agent, by, reason) {
           reply: true,
           summary: `every remaining verifier passed for round ${state.round}`,
           round: state.round,
-          roomSha: fullRoomSha(verify),
-          wsSha: verify.ws_sha,
-          wsBranch: verify.ws_branch,
-          wsTarget: verify.ws_target,
+          roomSha: fullRoomSha(currentVerify),
+          wsSha: currentVerify.ws_sha,
+          wsBranch: currentVerify.ws_branch,
+          wsTarget: currentVerify.ws_target,
           dirty: false,
           issue: null,
           statusAfter: "CLOSING"
@@ -9797,16 +9935,42 @@ async function kick(room, agent, by, reason) {
       type: "MEMBER_KICK",
       status,
       round: state.round,
-      passes: verify?.passes ?? [],
+      passes: effectiveVerify?.passes ?? [],
       acks: state.acks,
-      needVerify: status === "VERIFYING" && verify !== null ? requiredVerifiers(meta2, state).filter((name) => !verify.passes.includes(name)) : [],
+      needVerify: status === "VERIFYING" && effectiveVerify !== null ? requiredVerifiers(meta2, { ...state, verify: effectiveVerify }).filter(
+        (name) => !effectiveVerify.passes.includes(name)
+      ) : [],
       needAck: status === "CLOSING" ? required3.filter((name) => !state.acks.includes(name)) : [],
-      roomSha: fullRoomSha(verify),
-      wsSha: verify?.ws_sha ?? null,
+      roomSha: fullRoomSha(effectiveVerify),
+      wsSha: effectiveVerify?.ws_sha ?? null,
       wsDirty: false,
       events: log.events
     });
   });
+}
+async function invalidateDormantRound(git, meta2, state) {
+  if (state.status !== "VERIFYING" && state.status !== "CLOSING") return state.status;
+  const verify = state.verify;
+  const log = new ControlLog(git);
+  await log.append({
+    type: "ROUND_INVALIDATED",
+    from: "engine",
+    to: verify?.proposer ?? "all",
+    reply: true,
+    summary: `round ${state.round} invalidated: room resumed after dormancy with no active members`,
+    round: state.round,
+    roomSha: fullRoomSha(verify),
+    wsSha: verify?.ws_sha ?? null,
+    wsBranch: verify?.ws_branch ?? null,
+    wsTarget: verify?.ws_target ?? null,
+    dirty: false,
+    issue: null,
+    statusAfter: "ACTIVE"
+  });
+  await log.land();
+  meta2.status = "ACTIVE";
+  meta2.updated_at = nowIso();
+  return "ACTIVE";
 }
 async function abortRoom(room, by, reason) {
   assertRoomId(room);
@@ -9931,7 +10095,7 @@ async function hasLiveWatcher(meta2, agent) {
 }
 async function liveWatcherOf(meta2, agent) {
   for (const record2 of meta2.watchers) {
-    if (record2.agent !== agent) continue;
+    if (record2.agent !== agent || record2.kind === "park") continue;
     if (await watcherIsAlive(record2)) return record2;
   }
   return null;
@@ -10073,10 +10237,15 @@ async function watch(opts) {
     throw new MootError("ROOM_NOT_FOUND", `no such room: ${room}`);
   }
   let status;
+  let aborted2 = false;
   let cursor;
+  let tip;
   try {
-    status = (await deriveState(git, meta2)).status;
-    cursor = opts.since ?? await streamTip(git);
+    const state = await deriveState(git, meta2);
+    status = state.status;
+    aborted2 = state.aborted;
+    tip = await streamTip(git);
+    cursor = opts.since ?? tip;
   } catch (err) {
     if (await goneAfterGitFailure(room)) {
       throw new MootError("ROOM_NOT_FOUND", `no such room: ${room}`);
@@ -10085,9 +10254,8 @@ async function watch(opts) {
   }
   let newest = null;
   try {
-    const history = await readEvents(git, "ALL");
-    newest = history.length > 0 ? history[history.length - 1] : null;
-    if (opts.since !== null) await readEvents(git, opts.since);
+    newest = await readSingleEvent(git, tip);
+    if (opts.since !== null) await validateCursor(git, opts.since);
   } catch (err) {
     if (await goneAfterGitFailure(room)) {
       throw new MootError("ROOM_NOT_FOUND", `no such room: ${room}`);
@@ -10096,8 +10264,22 @@ async function watch(opts) {
   }
   if (status === "SEALED") {
     return {
-      reason: "SEALED",
+      reason: aborted2 ? "ABORTED" : "SEALED",
       cursor,
+      status,
+      events: [],
+      superseded: /* @__PURE__ */ new Set(),
+      omitted: 0,
+      bodies: /* @__PURE__ */ new Map(),
+      peers: await computePeers(room, meta2),
+      stalled: [],
+      waitedSec: secondsSince(startedAt)
+    };
+  }
+  if (meta2.members[agent]?.kicked === true) {
+    return {
+      reason: "KICKED",
+      cursor: tip,
       status,
       events: [],
       superseded: /* @__PURE__ */ new Set(),
@@ -10219,6 +10401,10 @@ async function watch(opts) {
     if (terminating !== null) throw STOP;
     if (await roomGone(room)) return await finish("ROOM_GONE");
     await touchLease(room, agent);
+    if (kind === "watch") {
+      await clearParked(room, agent).catch(() => {
+      });
+    }
     try {
       fsWatcher = fsWatch(path6.join(roomGitDir(room), "refs"), { recursive: true }, () => wake());
       fsWatcher.on("error", () => {
@@ -10349,8 +10535,14 @@ var LSTART_RETRY_MS = 50;
 function sleep2(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
-function resumeCommand(room, agent, cursor) {
+function shellDoubleQuoteEscape(value) {
+  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\$/g, "\\$").replace(/`/g, "\\`");
+}
+function resumeCommand(room, agent, cursor, engine) {
   const since = cursor === null ? "" : ` --since ${short(cursor)}`;
+  if (engine !== void 0 && engine !== "") {
+    return `node "${shellDoubleQuoteEscape(engine)}" watch --room ${room} --agent ${agent}${since} --timeout 3600`;
+  }
   return `moot watch --room ${room} --agent ${agent}${since} --timeout 3600`;
 }
 function runFile(file, args, input) {
@@ -10465,18 +10657,25 @@ async function park(input) {
     clipboard: input.clipboard === true
   };
   await setParked(room, parked);
-  const resume = resumeCommand(room, agent, cursor);
+  const resume = resumeCommand(room, agent, cursor, input.engine);
   if (input.watchdog !== true) return { resume, watchdogPid: null };
   const args = [process.argv[1] ?? "", "_notify", "--room", room, "--agent", agent];
   if (cursor !== null) args.push("--since", short(cursor));
   if (parked.clipboard) args.push("--clipboard");
   const child = spawn(process.execPath, args, { detached: true, stdio: "ignore" });
+  let childExited = false;
+  if (typeof child.on === "function") {
+    child.on("exit", () => {
+      childExited = true;
+    });
+  }
   child.unref();
   const pid = child.pid ?? null;
   if (pid === null) return { resume, watchdogPid: null };
   let lstart = "";
   const psWorks = await selfLstart() !== null;
   for (let attempt = 0; attempt < LSTART_ATTEMPTS && lstart === ""; attempt++) {
+    if (childExited) break;
     const identity = await procIdentity(pid);
     if (identity !== null) {
       lstart = identity.lstart;
@@ -10485,7 +10684,9 @@ async function park(input) {
     if (!psWorks) break;
     await sleep2(LSTART_RETRY_MS);
   }
-  await registerWatcher(room, { pid, agent, kind: "park", started_at: nowIso(), lstart });
+  if (!childExited && (lstart === "" || isPidAlive(pid))) {
+    await registerWatcher(room, { pid, agent, kind: "park", started_at: nowIso(), lstart });
+  }
   return { resume, watchdogPid: pid };
 }
 async function runWatchdog(input) {
@@ -10863,7 +11064,11 @@ async function markRoomDormant(room, rule, windows) {
       }
       meta2.dormant_at = nowIso();
       if (rule === "session") {
-        meta2.members = {};
+        const keptMembers = {};
+        for (const [agent, member] of Object.entries(meta2.members)) {
+          if (member.kicked) keptMembers[agent] = member;
+        }
+        meta2.members = keptMembers;
         meta2.parked = [];
         meta2.watchers = [];
       }
@@ -10997,20 +11202,20 @@ async function run2(argv, io2) {
   }
   const by = resolveAgent();
   const result = await abortRoom(room, by, reason);
-  await registryUpdate(room, { status: result.status }).catch(() => void 0);
+  await registryUpdate(room, { status: result.status, updated_at: nowIso() }).catch(
+    () => void 0
+  );
   await notifyParked(room, result.events);
   const purge = await finalizePurge(room);
   const purged = !await roomExists(room);
-  io2.out(`ABORTED room=${room} by=${by} purged=${purged} watchers_reaped=${purge.reaped.length}`);
+  const totalReaped = purge.reaped.length + purge.terminated.length;
+  io2.out(`ABORTED room=${room} by=${by} purged=${purged} watchers_reaped=${totalReaped}`);
   return 0;
 }
 
-// src/commands/file.ts
-import { readFile as readFs } from "node:fs/promises";
-
 // src/core/files.ts
 import { randomBytes as randomBytes7 } from "node:crypto";
-import { mkdir as mkdir6, realpath, rm as rm5, stat as stat7, writeFile as writeFs } from "node:fs/promises";
+import { lstat as lstat2, mkdir as mkdir6, readlink, realpath, rm as rm5, stat as stat7, writeFile as writeFs } from "node:fs/promises";
 import nodePath from "node:path";
 var FILE_LIMITS = {
   maxWriteBytes: 1048576,
@@ -11064,8 +11269,9 @@ function assertFilePath(filePath) {
   }
   for (const segment of filePath.split("/")) {
     if (segment === "") reject("must not contain an empty segment");
+    if (segment === ".") reject('must not contain a "." segment');
     if (segment === "..") reject('must not contain a ".." segment');
-    if (segment === ".git") reject('must not contain a ".git" segment');
+    if (segment.toLowerCase() === ".git") reject('must not contain a ".git" segment');
   }
 }
 function gitFor(room) {
@@ -11303,6 +11509,7 @@ async function writeFile5(room, agent, filePath, content, opts) {
       })
     );
     await git.updateRefs([{ ref: fullRef, next: commit, expected: existing }, prepared.update]);
+    await touchLease(room, agent);
     meta2.updated_at = nowIso();
     await saveMeta(meta2);
     return { ref: display, commit, unchanged: false, cursor: prepared.sha };
@@ -11318,11 +11525,11 @@ async function diffPr(room, agent, pr) {
   if (prTip === null) throw new MootError("FILE_NOT_FOUND", `no such PR branch: ${display}`);
   const mainTip = await git.revParse(REFS.main);
   const base = mainTip ?? await git.emptyTree();
-  const stat8 = await diffStat(git, base, prTip);
+  const stat9 = await diffStat(git, base, prTip);
   const diff = await git.run(["diff", "--no-color", "--no-ext-diff", base, prTip]);
   if (diff.code !== 0) throw gitFailure2("diff", diff.stderr);
   const patch = cutChars(diff.stdout.replace(/\n+$/, ""), FILE_LIMITS.readChars);
-  return { stat: stat8, patch };
+  return { stat: stat9, patch };
 }
 async function mergePr(room, agent, pr, message) {
   assertRoomId(room);
@@ -11344,7 +11551,7 @@ async function mergePr(room, agent, pr, message) {
       const prTree = await git.revParse(`${prTip}^{tree}`);
       if (prTree === null) throw new MootError("GIT_ERROR", `cannot resolve the tree of ${prTip}`);
       await assertTreeWithinLimits(git, prTree);
-      const stat9 = await diffStat(git, empty, prTip);
+      const stat10 = await diffStat(git, empty, prTip);
       const prepared2 = await prepareEvent(
         git,
         fileEvent({
@@ -11357,9 +11564,10 @@ async function mergePr(room, agent, pr, message) {
         })
       );
       await git.updateRefs([{ ref: REFS.main, next: prTip, expected: null }, prepared2.update]);
+      await touchLease(room, agent);
       meta2.updated_at = nowIso();
       await saveMeta(meta2);
-      return { commit: prTip, stat: stat9, cursor: prepared2.sha };
+      return { commit: prTip, stat: stat10, cursor: prepared2.sha };
     }
     const merged = await git.mergeTree(mainTip, prTip);
     if (!merged.ok) {
@@ -11390,10 +11598,11 @@ async function mergePr(room, agent, pr, message) {
       })
     );
     await git.updateRefs([{ ref: REFS.main, next: commit, expected: mainTip }, prepared.update]);
-    const stat8 = await diffStat(git, mainTree, commit);
+    const stat9 = await diffStat(git, mainTree, commit);
+    await touchLease(room, agent);
     meta2.updated_at = nowIso();
     await saveMeta(meta2);
-    return { commit, stat: stat8, cursor: prepared.sha };
+    return { commit, stat: stat9, cursor: prepared.sha };
   });
 }
 function isErrno3(err, code) {
@@ -11403,14 +11612,47 @@ function within(parent, child) {
   return child === parent || child.startsWith(`${parent}${nodePath.sep}`);
 }
 async function canonical(target) {
-  try {
-    return await realpath(target);
-  } catch {
+  const abs = nodePath.resolve(target);
+  const tail = [];
+  let current = abs;
+  for (; ; ) {
+    try {
+      const resolved = await realpath(current);
+      return tail.length === 0 ? resolved : nodePath.join(resolved, ...tail.reverse());
+    } catch {
+      const parent = nodePath.dirname(current);
+      if (parent === current) return abs;
+      tail.push(nodePath.basename(current));
+      current = parent;
+    }
   }
-  try {
-    return nodePath.join(await realpath(nodePath.dirname(target)), nodePath.basename(target));
-  } catch {
-    return nodePath.resolve(target);
+}
+async function resolveDestination(destination) {
+  let current = await canonical(destination);
+  for (let depth = 0; depth < 40; depth += 1) {
+    let info;
+    try {
+      info = await lstat2(current);
+    } catch {
+      return canonical(current);
+    }
+    if (!info.isSymbolicLink()) return canonical(current);
+    const linkTarget = await readlink(current);
+    const next = nodePath.isAbsolute(linkTarget) ? linkTarget : nodePath.resolve(nodePath.dirname(current), linkTarget);
+    current = await canonical(next);
+  }
+  throw new MootError(
+    "EXPORT_FORBIDDEN",
+    `refusing to export through excessive symlink depth: ${destination}`
+  );
+}
+async function assertExportAllowed(home, roomPath, destination) {
+  const target = await resolveDestination(destination);
+  if (within(home, target) || within(roomPath, target)) {
+    throw new MootError(
+      "EXPORT_FORBIDDEN",
+      `refusing to export into the moot data directory: ${target}`
+    );
   }
 }
 async function exportFile(room, filePath, out, opts = {}) {
@@ -11426,20 +11668,15 @@ async function exportFile(room, filePath, out, opts = {}) {
   const destination = info?.isDirectory() === true ? nodePath.join(base, nodePath.basename(filePath)) : out.endsWith(nodePath.sep) ? nodePath.join(base, nodePath.basename(filePath)) : base;
   const home = await canonical(mootHome());
   const roomPath = await canonical(roomDir(room));
-  const target = await canonical(destination);
-  if (within(home, target) || within(roomPath, target)) {
-    throw new MootError(
-      "EXPORT_FORBIDDEN",
-      `refusing to export into the moot data directory: ${target}`
-    );
-  }
+  await assertExportAllowed(home, roomPath, destination);
   if (!opts.force) {
-    const exists = await stat7(destination).catch(() => null);
+    const exists = await lstat2(destination).catch(() => null);
     if (exists !== null) {
       throw new MootError("EXPORT_EXISTS", `destination exists: ${destination} (use --force)`);
     }
   }
   await mkdir6(nodePath.dirname(destination), { recursive: true });
+  await assertExportAllowed(home, roomPath, destination);
   try {
     await writeFs(destination, content, { flag: opts.force === true ? "w" : "wx" });
   } catch (err) {
@@ -11483,6 +11720,33 @@ function fileWriteNext(io2, room, agent) {
   }
   return "NEXT: when your part is done: moot_room op=signal (room, type=PROPOSE_DONE, room_sha, summary)";
 }
+function filePrMergeHint(io2, pr) {
+  const slug = field(pr);
+  return io2.mcp === void 0 ? ` (run \`moot file merge --pr ${slug}\` to land it)` : ` (run \`moot_file op=merge (pr=${slug})\` to land it)`;
+}
+function listEmptyHint(io2) {
+  return io2.mcp === void 0 ? "HINT: moot open --help" : "HINT: moot_room op=open (name, topic, spec)";
+}
+function listJoinHint(io2, room, agent) {
+  const r = field(room);
+  const a = field(agent);
+  return io2.mcp === void 0 ? `JOIN: moot join --room ${r} --agent ${a}` : `JOIN: moot_room op=join (room=${r}, agent=${a})`;
+}
+function signalVerifyNext(io2, room, verifier, roomSha, wsSha, wsDirty) {
+  const r = field(room);
+  const v = field(verifier);
+  const rs = short(roomSha);
+  if (io2.mcp === void 0) {
+    const wsFlag = wsSha === null ? "" : ` --ws-sha ${short(wsSha)}${wsDirty ? " --ws-dirty" : ""}`;
+    return `NEXT: moot signal --room ${r} --agent ${v} --type VERIFY_PASS --room-sha ${rs}${wsFlag} --summary "<evidence>"`;
+  }
+  const wsField = wsSha === null ? "" : `, ws_sha=${short(wsSha)}${wsDirty ? ", ws_dirty=true" : ""}`;
+  return `NEXT: moot_room op=signal (room=${r}, agent=${v}, type=VERIFY_PASS, room_sha=${rs}${wsField}, summary="<evidence>")`;
+}
+function signalAckNext(io2, room) {
+  const r = field(room);
+  return io2.mcp === void 0 ? `NEXT: moot signal --room ${r} --agent <you> --type ACK_STOP` : `NEXT: moot_room op=signal (room=${r}, type=ACK_STOP)`;
+}
 function eventNext(io2, room, agent, cursor) {
   return `NEXT: answer what needs an answer, then wait again (${waitCommand(
     io2,
@@ -11497,6 +11761,55 @@ function timeoutNext(io2, room, agent, cursor) {
   const c = field(cursor);
   const command = io2.mcp === void 0 ? `moot park --room ${r} --agent ${a} --since ${c}` : `moot_msg op=park (room, since=${c})`;
   return `NEXT: no event yet: park until the next one (${command})`;
+}
+
+// src/commands/_input.ts
+import { readFile as readFile6, stat as stat8 } from "node:fs/promises";
+function isErrno4(err, code) {
+  return typeof err === "object" && err !== null && err.code === code;
+}
+async function readStdinBounded(opts) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of process.stdin) {
+    const buf = Buffer.from(chunk);
+    total += buf.length;
+    if (total > opts.maxBytes) {
+      throw new MootError(opts.errorCode, opts.errorMessage);
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks);
+}
+async function readFileBounded(file, opts) {
+  let info;
+  try {
+    info = await stat8(file);
+  } catch (err) {
+    if (isErrno4(err, "ENOENT") || isErrno4(err, "ENOTDIR") || isErrno4(err, "EACCES")) {
+      throw new MootError("FILE_NOT_FOUND", opts.notFoundMessage ?? `cannot read ${file}`);
+    }
+    throw err;
+  }
+  if (info.isDirectory()) {
+    throw new MootError("FILE_NOT_FOUND", opts.notFoundMessage ?? `cannot read ${file}`);
+  }
+  if (info.size > opts.maxBytes) {
+    throw new MootError(opts.errorCode, opts.errorMessage);
+  }
+  let buf;
+  try {
+    buf = await readFile6(file);
+  } catch (err) {
+    if (isErrno4(err, "ENOENT") || isErrno4(err, "EISDIR")) {
+      throw new MootError("FILE_NOT_FOUND", opts.notFoundMessage ?? `cannot read ${file}`);
+    }
+    throw err;
+  }
+  if (buf.length > opts.maxBytes) {
+    throw new MootError(opts.errorCode, opts.errorMessage);
+  }
+  return buf;
 }
 
 // src/commands/file.ts
@@ -11520,14 +11833,6 @@ function required(parsed, key) {
   if (value === void 0) usage2(`missing --${key}`);
   return value;
 }
-async function readStdin() {
-  const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
-  return Buffer.concat(chunks);
-}
-function isErrno4(err, code) {
-  return typeof err === "object" && err !== null && err.code === code;
-}
 async function contentSource(parsed) {
   const body = optString(parsed, "body");
   const from = optString(parsed, "from");
@@ -11537,7 +11842,12 @@ async function contentSource(parsed) {
   }
   const inline = body ?? (bodyFile === "-" ? "-" : void 0);
   if (inline !== void 0) {
-    const content = inline === "-" ? await readStdin() : Buffer.from(inline, "utf8");
+    const limitMessage = `inline content exceeds ${FILE_LIMITS.maxInlineBytes} bytes (use --from PATH or --body-file PATH)`;
+    const content = inline === "-" ? await readStdinBounded({
+      maxBytes: FILE_LIMITS.maxInlineBytes,
+      errorCode: "FILE_TOO_LARGE",
+      errorMessage: limitMessage
+    }) : Buffer.from(inline, "utf8");
     if (content.length > FILE_LIMITS.maxInlineBytes) {
       throw new MootError(
         "FILE_TOO_LARGE",
@@ -11548,15 +11858,13 @@ async function contentSource(parsed) {
   }
   const fromPath = from ?? (bodyFile === "-" ? void 0 : bodyFile);
   if (fromPath !== void 0) {
-    try {
-      return await readFs(fromPath);
-    } catch (err) {
-      if (isErrno4(err, "ENOENT") || isErrno4(err, "EISDIR")) {
-        const flag = from !== void 0 ? "--from" : "--body-file";
-        throw new MootError("FILE_NOT_FOUND", `cannot read ${flag} ${quoted3(fromPath)}`);
-      }
-      throw err;
-    }
+    const flag = from !== void 0 ? "--from" : "--body-file";
+    return readFileBounded(fromPath, {
+      maxBytes: FILE_LIMITS.maxWriteBytes,
+      errorCode: "FILE_TOO_LARGE",
+      errorMessage: `file exceeds ${FILE_LIMITS.maxWriteBytes} bytes; the limit is ${FILE_LIMITS.maxWriteBytes} bytes`,
+      notFoundMessage: `cannot read ${flag} ${quoted3(fromPath)}`
+    });
   }
   usage2("missing --body, --from or --body-file");
 }
@@ -11570,12 +11878,19 @@ function printFiles(io2, result) {
     );
   }
 }
+async function recordReadonlySession(room, agent, io2) {
+  if (io2.sessionPid === void 0) return;
+  const meta2 = await loadMeta(room);
+  if (isMember(meta2, agent)) {
+    await recordSession(room, agent, io2.sessionPid, { wake: false });
+  }
+}
 async function runList(parsed, io2) {
   const room = required(parsed, "room");
   const agent = resolveAgent(optString(parsed, "agent"));
   const ref = optString(parsed, "ref");
   await registryRequire(room);
-  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
+  await recordReadonlySession(room, agent, io2);
   printFiles(io2, await listFiles(room, ref));
   return 0;
 }
@@ -11587,7 +11902,7 @@ async function runRead(parsed, io2) {
   const start = optInt(parsed, "start");
   const end = optInt(parsed, "end");
   await registryRequire(room);
-  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
+  await recordReadonlySession(room, agent, io2);
   const result = await readFile5(room, filePath, { ref, start, end });
   io2.out(
     `FILE ${escapeUntrusted(result.path)} ref=${escapeUntrusted(result.ref)} lines=${result.totalLines} range=${result.start}-${result.end} truncated=${result.truncated}`
@@ -11603,12 +11918,12 @@ async function runWrite(parsed, io2) {
   const filePath = required(parsed, "path");
   const pr = optString(parsed, "pr");
   const message = optString(parsed, "message");
-  const content = await contentSource(parsed);
   await registryRequire(room);
-  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
+  const content = await contentSource(parsed);
   const result = await writeFile5(room, agent, filePath, content, { pr, message });
+  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   const prefix = result.unchanged ? "UNCHANGED" : "WROTE";
-  const hint = pr === void 0 ? "" : ` (run \`moot file merge --pr ${pr}\` to land it)`;
+  const hint = pr === void 0 ? "" : filePrMergeHint(io2, pr);
   io2.out(
     `${prefix} ${escapeUntrusted(filePath)} ref=${escapeUntrusted(result.ref)} commit=${short(result.commit)} cursor=${short(result.cursor)}${hint}`
   );
@@ -11620,11 +11935,11 @@ async function runDiff(parsed, io2) {
   const agent = resolveAgent(optString(parsed, "agent"));
   const pr = required(parsed, "pr");
   await registryRequire(room);
-  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
-  const { stat: stat8, patch } = await diffPr(room, agent, pr);
+  await recordReadonlySession(room, agent, io2);
+  const { stat: stat9, patch } = await diffPr(room, agent, pr);
   const display = `pr/${agent}-${pr}`;
   io2.out(`DIFF ${escapeUntrusted(display)}`);
-  const body = stat8 === "" ? patch : patch === "" ? stat8 : `${stat8}
+  const body = stat9 === "" ? patch : patch === "" ? stat9 : `${stat9}
 
 ${patch}`;
   for (const line of wrapUntrusted("FILE", { ref: display }, body, NONCE)) io2.out(line);
@@ -11636,8 +11951,8 @@ async function runMerge(parsed, io2) {
   const pr = required(parsed, "pr");
   const message = optString(parsed, "message");
   await registryRequire(room);
-  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   const result = await mergePr(room, agent, pr, message);
+  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   io2.out(
     `MERGED pr/${escapeUntrusted(agent)}-${escapeUntrusted(pr)} -> main commit=${short(result.commit)} cursor=${short(result.cursor)}`
   );
@@ -11651,7 +11966,7 @@ async function runExport(parsed, io2) {
   const ref = optString(parsed, "ref");
   const force = optBool(parsed, "force");
   await registryRequire(room);
-  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
+  await recordReadonlySession(room, agent, io2);
   const result = await exportFile(room, filePath, out, { ref, force });
   io2.out(
     `EXPORTED ${escapeUntrusted(filePath)} -> ${escapeUntrusted(result.out)} bytes=${result.bytes}`
@@ -11698,6 +12013,7 @@ async function run4(argv, io2) {
 }
 
 // src/commands/inspect.ts
+var NONCE2 = newNonce();
 var RECENT_EVENTS = 10;
 var RECENT_LEASE_SEC2 = 90;
 function oneLine3(text) {
@@ -11743,14 +12059,18 @@ async function run5(argv, io2) {
   if (id === void 0) throw new MootError("USAGE", "usage: moot inspect ID|--room ID");
   const agent = resolveAgent(optString(parsed, "agent"));
   await registryRequire(id);
-  if (io2.sessionPid !== void 0) await recordSession(id, agent, io2.sessionPid);
   const meta2 = await loadMeta(id);
+  if (io2.sessionPid !== void 0 && isMember(meta2, agent)) {
+    await recordSession(id, agent, io2.sessionPid, { wake: false });
+  }
   const git = new Git(roomGitDir(id));
   const state = await deriveState(git, meta2);
   io2.out(`ROOM ${meta2.id} ${state.status}`);
   io2.out(`WORKSPACE ${meta2.workspace === null ? "none" : oneLine3(meta2.workspace)}`);
   io2.out("SPEC");
-  for (const line of escapeUntrusted(meta2.spec).split(/\r\n|\n|\r/)) io2.out(line);
+  for (const line of wrapUntrusted("MESSAGE", { from: "spec", id: meta2.id }, meta2.spec, NONCE2)) {
+    io2.out(line);
+  }
   io2.out("MEMBERS");
   const agents = Object.keys(meta2.members).sort();
   if (agents.length === 0) io2.out("none");
@@ -11768,7 +12088,7 @@ async function run5(argv, io2) {
   const needVerify = requiredVerifiers(meta2, state).filter(
     (agent2) => !(state.verify?.passes.includes(agent2) ?? false)
   );
-  const needAck = requiredAcks(meta2).filter((agent2) => !state.acks.includes(agent2));
+  const needAck = state.status === "CLOSING" ? requiredAcks(meta2).filter((agent2) => !state.acks.includes(agent2)) : [];
   io2.out(`NEED_VERIFY ${needVerify.length === 0 ? "none" : needVerify.join(" ")}`);
   io2.out(`NEED_ACK ${needAck.length === 0 ? "none" : needAck.join(" ")}`);
   const events = await readEvents(git, "ALL");
@@ -11778,7 +12098,7 @@ async function run5(argv, io2) {
     recent,
     /* @__PURE__ */ new Map(),
     { maxBodyChars: 0, maxTotalChars: 2e4 },
-    { room: id, maxHops: meta2.max_hops }
+    { room: id, maxHops: meta2.max_hops, mcp: io2.mcp !== void 0 }
   )) {
     io2.out(line);
   }
@@ -11792,7 +12112,7 @@ async function run5(argv, io2) {
 
 // src/core/messages.ts
 import { randomBytes as randomBytes8 } from "node:crypto";
-import { mkdir as mkdir7, readFile as readFile6, rename as rename4, rm as rm6, writeFile as writeFile6 } from "node:fs/promises";
+import { mkdir as mkdir7, readFile as readFile7, rename as rename4, rm as rm6, writeFile as writeFile6 } from "node:fs/promises";
 import path10 from "node:path";
 var MSG_TYPES = ["info", "question", "answer", "request", "blocked", "ack"];
 var CONTROL_TYPES = ["PROPOSE_DONE", "VERIFY_PASS", "VERIFY_REJECT", "ACK_STOP"];
@@ -11854,21 +12174,24 @@ function commitMessage2(raw) {
   const separator = raw.indexOf("\n\n");
   return separator < 0 ? "" : raw.slice(separator + 2);
 }
-function pairKey(from, to) {
-  return [from, to].sort().join("\0");
-}
 function pingpongReached(events, from, to) {
+  const participants = /* @__PURE__ */ new Set([from]);
+  if (to !== "all") participants.add(to);
   let count = 0;
-  let pair = null;
+  let fromSeenInRun = false;
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i];
     if (event.kind !== "msg" || !event.reply) break;
-    const key = pairKey(event.from, event.to);
-    if (pair === null) pair = key;
-    else if (pair !== key) break;
+    const nextParticipants = new Set(participants);
+    nextParticipants.add(event.from);
+    if (event.to !== "all") nextParticipants.add(event.to);
+    if (nextParticipants.size > 2) break;
+    participants.clear();
+    for (const participant of nextParticipants) participants.add(participant);
+    if (event.from === from || event.to === from) fromSeenInRun = true;
     count += 1;
   }
-  return count >= PINGPONG_LIMIT && pair === pairKey(from, to);
+  return count >= PINGPONG_LIMIT && fromSeenInRun;
 }
 function messageCount(events) {
   let count = 0;
@@ -11911,10 +12234,14 @@ async function postMessage(input) {
     assertMessageBody(input.body);
     const events = await readEvents(git, "ALL");
     if (input.id !== void 0) {
-      const existing = events.find(
-        (event) => event.kind === "msg" && event.id === input.id && (input.issue === void 0 || event.issue === input.issue)
-      );
+      const existing = events.find((event) => event.kind === "msg" && event.id === input.id);
       if (existing !== void 0) {
+        if (input.issue !== void 0 && existing.issue !== input.issue) {
+          throw new MootError(
+            "DUPLICATE_ID",
+            `message id ${input.id} already exists on issue ${existing.issue ?? "unknown"}`
+          );
+        }
         return {
           id: existing.id,
           sha: existing.commit,
@@ -12095,7 +12422,7 @@ async function readSeen(room, agent) {
   assertAgentId(agent);
   let raw;
   try {
-    raw = await readFile6(seenPath(room, agent), "utf8");
+    raw = await readFile7(seenPath(room, agent), "utf8");
   } catch (err) {
     if (err.code === "ENOENT") return /* @__PURE__ */ new Set();
     throw err;
@@ -12178,6 +12505,7 @@ function rulesCard(ctx, mcp) {
 }
 
 // src/commands/join.ts
+var NONCE3 = newNonce();
 var DEFAULT_N = 8;
 var JOIN_BODY_CHARS = 1200;
 var INDEX_LIMIT = 40;
@@ -12187,11 +12515,6 @@ function usage3(message) {
 }
 function field3(value) {
   return escapeUntrusted(value).replace(/\r\n|\n|\r/g, " ");
-}
-function specLines(spec) {
-  const lines = spec.split(/\r\n|\n|\r/).map((line) => escapeUntrusted(line));
-  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-  return lines;
 }
 async function isLiveWatcher(watcher) {
   if (!isPidAlive(watcher.pid)) return false;
@@ -12240,8 +12563,6 @@ async function run6(argv, io2) {
   const force = optBool(parsed, "force");
   const n = optInt(parsed, "n") ?? DEFAULT_N;
   if (n < 1) usage3("option --n expects a positive integer");
-  const startedDormant = (await loadMeta(room)).dormant_at !== null;
-  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   const git = new Git(roomGitDir(room));
   const outcome = await withRoomLock(room, async () => {
     const meta2 = await loadMeta(room);
@@ -12255,13 +12576,20 @@ async function run6(argv, io2) {
     if (state.status === "SEALED") {
       throw new MootError("ROOM_SEALED", `room ${room} is sealed`);
     }
-    let changed = false;
-    if (startedDormant) {
-      changed = await dropUnheardMembers(room, meta2, dormantIdleMs());
+    if (meta2.members[agent]?.kicked === true) {
+      throw new MootError("KICKED", `agent ${agent} was kicked from room ${room}`);
     }
-    if (meta2.dormant_at !== null) {
+    let changed = false;
+    let invalidated = false;
+    const wasDormant = meta2.dormant_at !== null;
+    if (wasDormant) {
+      changed = await dropUnheardMembers(room, meta2, dormantIdleMs());
       meta2.dormant_at = null;
       changed = true;
+      if (activeMembers(meta2).length === 0 && (state.status === "VERIFYING" || state.status === "CLOSING")) {
+        state.status = await invalidateDormantRound(git, meta2, state);
+        invalidated = true;
+      }
     }
     const existing = isMember(meta2, agent);
     const observer = existing ? meta2.members[agent].observer : asObserver || state.status === "VERIFYING" || state.status === "CLOSING";
@@ -12273,6 +12601,10 @@ async function run6(argv, io2) {
       changed = true;
     } else if (roleOpt !== void 0 && roleOpt !== meta2.members[agent].role && state.status === "ACTIVE") {
       meta2.members[agent].role = roleOpt;
+      changed = true;
+    }
+    if (meta2.parked.some((entry) => entry.agent === agent)) {
+      meta2.parked = meta2.parked.filter((entry) => entry.agent !== agent);
       changed = true;
     }
     if (changed) await saveMeta(meta2);
@@ -12321,11 +12653,12 @@ async function run6(argv, io2) {
       displayed,
       bodies,
       { maxBodyChars: JOIN_BODY_CHARS, maxTotalChars: Number.MAX_SAFE_INTEGER },
-      { room, maxHops: meta2.max_hops }
+      { room, maxHops: meta2.max_hops, mcp: io2.mcp !== void 0 }
     );
     return {
       meta: meta2,
       status: state.status,
+      invalidated,
       observer: meta2.members[agent].observer,
       cursor,
       unread: unseen.length,
@@ -12333,13 +12666,29 @@ async function run6(argv, io2) {
       delivered: displayed.map((ev) => ev.id)
     };
   });
+  if (outcome.invalidated) {
+    await registryUpdate(room, {
+      status: outcome.status,
+      updated_at: outcome.meta.updated_at
+    });
+  }
   if (outcome.delivered.length > 0) {
     await markSeen(room, agent, outcome.delivered);
+  }
+  if (io2.sessionPid !== void 0) {
+    await recordSession(room, agent, io2.sessionPid, { wake: false });
   }
   io2.out(`ROOM ${room} ${outcome.status}`);
   if (outcome.observer) io2.out(`JOINED_AS_OBSERVER state=${outcome.status}`);
   io2.out("SPEC");
-  for (const line of specLines(outcome.meta.spec)) io2.out(line);
+  for (const line of wrapUntrusted(
+    "MESSAGE",
+    { from: "spec", id: room },
+    outcome.meta.spec,
+    NONCE3
+  )) {
+    io2.out(line);
+  }
   const cells = [];
   for (const name of Object.keys(outcome.meta.members).sort()) {
     cells.push(await memberCell(room, outcome.meta.watchers, name, outcome.meta.members[name]));
@@ -12379,15 +12728,20 @@ async function run7(argv, io2) {
     throw new MootError("NEEDS_CONFIRM", "run interactively or pass --yes");
   }
   const by = resolveAgent();
-  if (io2.sessionPid !== void 0) await recordSession(room, by, io2.sessionPid);
   const result = await kick(room, target, by, reason);
-  await registryUpdate(room, { status: result.status }).catch(() => void 0);
+  await registryUpdate(room, { status: result.status, updated_at: nowIso() }).catch(
+    () => void 0
+  );
+  if (!result.sealed && io2.sessionPid !== void 0) {
+    await recordSession(room, by, io2.sessionPid);
+  }
   await notifyParked(room, result.events);
   io2.out(`KICKED agent=${target} room=${room} status=${result.status}`);
   if (result.sealed) {
     const purge = await finalizePurge(room);
     const purged = !await roomExists(room);
-    io2.out(`SEALED room=${room} purged=${purged} watchers_reaped=${purge.reaped.length}`);
+    const totalReaped = purge.reaped.length + purge.terminated.length;
+    io2.out(`SEALED room=${room} purged=${purged} watchers_reaped=${totalReaped}`);
   }
   return 0;
 }
@@ -12452,16 +12806,14 @@ function updatedMs(entry) {
   const parsed = Date.parse(entry.updated_at);
   return Number.isNaN(parsed) ? 0 : parsed;
 }
-async function lastLabel(candidate) {
-  const { entry, meta: meta2 } = candidate;
-  const newest = meta2 === null ? Date.parse(entry.updated_at) : await newestActivityMs(new Git(roomGitDir(entry.id)), meta2);
-  return formatLastActivity(Date.now() - newest);
+async function computeActivityMs(entry, meta2) {
+  return meta2 === null ? updatedMs(entry) : await newestActivityMs(new Git(roomGitDir(entry.id)), meta2);
 }
 async function matchLine(candidate) {
-  const { entry, meta: meta2 } = candidate;
+  const { entry, meta: meta2, activityMs } = candidate;
   const ws = entry.workspace === null ? "none" : field4(entry.workspace);
   const live = meta2 === null ? 0 : await liveWatcherCount(meta2);
-  const last = await lastLabel(candidate);
+  const last = formatLastActivity(Date.now() - activityMs);
   const dormant = meta2 !== null && meta2.dormant_at !== null ? "yes" : "no";
   return `${field4(entry.id)} ${entry.status} members=${memberCount(meta2)} live=${live} last=${last} dormant=${dormant} ws=${ws} topic="${field4(entry.topic)}"`;
 }
@@ -12485,18 +12837,19 @@ async function run8(argv, io2) {
     if (workspace !== void 0 && !workspaceMatches(workspace, entry.workspace)) continue;
     const score = keyword === void 0 ? { matched: 0, total: 0 } : matchTerms(keyword, [entry.name, entry.topic, spec]);
     if (keyword !== void 0 && !isTermMatch(score)) continue;
-    candidates.push({ entry, meta: meta2, score });
+    const activityMs = await computeActivityMs(entry, meta2);
+    candidates.push({ entry, meta: meta2, score, activityMs });
   }
   candidates.sort(
-    (a, b) => b.score.matched - a.score.matched || updatedMs(b.entry) - updatedMs(a.entry) || a.entry.id.localeCompare(b.entry.id)
+    (a, b) => b.score.matched - a.score.matched || b.activityMs - a.activityMs || a.entry.id.localeCompare(b.entry.id)
   );
   io2.out(`ROOMS ${candidates.length}`);
   if (candidates.length === 0) {
     io2.out("NO_ROOMS");
-    io2.out("HINT: moot open --help");
+    io2.out(listEmptyHint(io2));
   } else if (candidates.length === 1) {
     io2.out(`MATCH ${await matchLine(candidates[0])}`);
-    io2.out(`JOIN: moot join --room ${candidates[0].entry.id} --agent ${agent}`);
+    io2.out(listJoinHint(io2, candidates[0].entry.id, agent));
   } else {
     io2.out("AMBIGUOUS");
     for (const candidate of candidates) io2.out(`- ${await matchLine(candidate)}`);
@@ -12510,8 +12863,7 @@ async function run8(argv, io2) {
 
 // src/mcp/server.ts
 import { randomBytes as randomBytes9 } from "node:crypto";
-import { readFileSync as readFileSync2 } from "node:fs";
-import { mkdir as mkdir8, mkdtemp, readFile as readFile9, rm as rm7, writeFile as writeFile7 } from "node:fs/promises";
+import { mkdir as mkdir8, mkdtemp, readFile as readFile8, rename as rename5, rm as rm7, writeFile as writeFile7 } from "node:fs/promises";
 import os2 from "node:os";
 import path13 from "node:path";
 
@@ -22303,8 +22655,9 @@ var StdioServerTransport = class {
 var SKILL_default = '---\nname: moot\ndescription: "Collaborate with local agents (Claude, Codex, ...) on a shared task via moot MCP tools: divide work, share files, cross-verify. Ephemeral rooms, deleted when sealed."\n---\n\n# Moot\n\nEphemeral rooms for local multi-agent work via the `moot` MCP server. The request names a room id, task, or both.\n\n1. Find it: `moot_room` list with `workspace`; one match, join; none, list with `q` = one or two key words of the task; still none, `open` it (task as `spec`); several, join the one with `live>0`, else the newest `last`; unclear, ask the human. To continue an earlier task the human names: `moot_room` list with `dormant=true` and `q` = key words; one match, join it; several, ask the human.\n2. Omit `agent` unless the human named you; `open`/`join` show it as `me=`.\n3. Use the MCP tools for all room work; `open`/`join` return the rules. After a question or an ETA, wait (`op=wait`, then `op=park`); do not stop with the room unsealed. When your part is done: `moot_file` write, then `PROPOSE_DONE`; verify the others; `ACK_STOP`; the engine seals the room. Then report.\n4. Longer waits: background `node "<this skill\'s folder>/scripts/moot.mjs" watch --room ID --agent ME --since CURSOR`.\n';
 
 // src/commands/open.ts
-import { readFileSync } from "node:fs";
+var NONCE4 = newNonce();
 var SPEC_MAX_CHARS = 4e3;
+var SPEC_MAX_BYTES = SPEC_MAX_CHARS * 4;
 var ROOM_SLUG_MAX = 48;
 var MAX_ID_ATTEMPTS = 100;
 function usage4(message) {
@@ -22323,25 +22676,28 @@ function suffixSlug(base, n) {
 function field5(value) {
   return escapeUntrusted(value).replace(/\r\n|\n|\r/g, " ");
 }
-function specLines2(spec) {
-  const lines = spec.split(/\r\n|\n|\r/).map((line) => escapeUntrusted(line));
-  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-  return lines;
-}
-function readSpec(parsed) {
+async function readSpec(parsed) {
   const inline = optString(parsed, "spec");
   const file = optString(parsed, "spec-file");
   if (inline !== void 0 && file !== void 0) {
     usage4("use only one of --spec and --spec-file");
   }
-  if (inline !== void 0) return inline;
-  if (file === void 0) usage4("missing --spec or --spec-file");
-  if (file === "-") return readFileSync(0, "utf8");
-  try {
-    return readFileSync(file, "utf8");
-  } catch {
-    throw new MootError("FILE_NOT_FOUND", `cannot read spec file: ${file}`);
+  const specLimit = {
+    maxBytes: SPEC_MAX_BYTES,
+    errorCode: "BODY_TOO_LARGE",
+    errorMessage: `spec exceeds ${SPEC_MAX_CHARS} characters`
+  };
+  if (inline !== void 0) {
+    if (inline === "-") return (await readStdinBounded(specLimit)).toString("utf8");
+    return inline;
   }
+  if (file === void 0) usage4("missing --spec or --spec-file");
+  if (file === "-") return (await readStdinBounded(specLimit)).toString("utf8");
+  const buf = await readFileBounded(file, {
+    ...specLimit,
+    notFoundMessage: `cannot read spec file: ${file}`
+  });
+  return buf.toString("utf8");
 }
 function memberLabel(agent, member) {
   const flags = [field5(member.role), member.observer ? "observer" : "reviewer"];
@@ -22370,7 +22726,7 @@ async function run9(argv, io2) {
   if (name === void 0 || name === "") usage4("missing --name");
   const topic = optString(parsed, "topic");
   if (topic === void 0) usage4("missing --topic");
-  const spec = readSpec(parsed);
+  const spec = await readSpec(parsed);
   if ([...spec].length > SPEC_MAX_CHARS) {
     throw new MootError("BODY_TOO_LARGE", `spec exceeds ${SPEC_MAX_CHARS} characters`);
   }
@@ -22445,7 +22801,9 @@ async function run9(argv, io2) {
   io2.out(`CURSOR ${cursor}`);
   io2.out(`MEMBERS ${memberLabel(agent, created.members[agent])}`);
   io2.out("SPEC");
-  for (const line of specLines2(spec)) io2.out(line);
+  for (const line of wrapUntrusted("MESSAGE", { from: "spec", id: created.id }, spec, NONCE4)) {
+    io2.out(line);
+  }
   for (const line of rulesCard(
     { room: created.id, agent, cursor, status: created.status },
     io2.mcp
@@ -22466,14 +22824,15 @@ async function run10(argv, io2) {
   const agent = resolveAgent(optString(parsed, "agent"));
   const since = optString(parsed, "since") ?? null;
   await registryRequire(room);
-  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   const result = await park({
     room,
     agent,
     since,
     clipboard: optBool(parsed, "clipboard", false),
-    watchdog: optBool(parsed, "watchdog", false)
+    watchdog: optBool(parsed, "watchdog", false),
+    engine: io2.mcp?.engine
   });
+  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   const watchdog = result.watchdogPid === null ? "" : ` watchdog_pid=${result.watchdogPid}`;
   io2.out(`PARKED room=${room} agent=${agent} notify=writer${watchdog}`);
   io2.out(`RESUME ${result.resume}`);
@@ -22482,7 +22841,6 @@ async function run10(argv, io2) {
 
 // src/commands/post.ts
 import { execFile as execFile5 } from "node:child_process";
-import { readFile as readFile7 } from "node:fs/promises";
 import path12 from "node:path";
 
 // src/commands/signal.ts
@@ -22501,7 +22859,9 @@ function usage5(message) {
   throw new MootError("USAGE", message);
 }
 async function finishSignal(room, result, io2) {
-  await registryUpdate(room, { status: result.status }).catch(() => void 0);
+  await registryUpdate(room, { status: result.status, updated_at: nowIso() }).catch(
+    () => void 0
+  );
   const appended = result.events.at(-1)?.sha;
   const cursor = short(appended ?? await streamTip(new Git(roomGitDir(room))));
   if (result.type === "PROPOSE_DONE") {
@@ -22516,23 +22876,27 @@ async function finishSignal(room, result, io2) {
   if (result.message !== "") io2.out(result.message);
   if (result.needVerify.length > 0) {
     io2.out(`NEED_VERIFY ${result.needVerify.join(" ")}`);
-    const verifier = result.needVerify[0];
-    const wsFlag = result.wsSha === null ? "" : ` --ws-sha ${short(result.wsSha)}${result.wsDirty ? " --ws-dirty" : ""}`;
     io2.out(
-      `NEXT: moot signal --room ${room} --agent ${verifier} --type VERIFY_PASS --room-sha ${short(
-        result.roomSha
-      )}${wsFlag} --summary "<evidence>"`
+      signalVerifyNext(
+        io2,
+        room,
+        result.needVerify[0],
+        result.roomSha,
+        result.wsSha,
+        result.wsDirty
+      )
     );
   }
   if (result.needAck.length > 0) {
     io2.out(`NEED_ACK ${result.needAck.join(" ")}`);
-    io2.out(`NEXT: moot signal --room ${room} --agent <you> --type ACK_STOP`);
+    io2.out(signalAckNext(io2, room));
   }
   await notifyParked(room, result.events);
   if (result.sealed) {
     const purge = await finalizePurge(room);
     const purged = !await roomExists(room);
-    io2.out(`SEALED room=${room} purged=${purged} watchers_reaped=${purge.reaped.length}`);
+    const totalReaped = purge.reaped.length + purge.terminated.length;
+    io2.out(`SEALED room=${room} purged=${purged} watchers_reaped=${totalReaped}`);
   }
 }
 async function run11(argv, io2) {
@@ -22547,7 +22911,6 @@ async function run11(argv, io2) {
     throw new MootError("USAGE", "--solo is only valid with PROPOSE_DONE (MCP: solo)");
   }
   await registryRequire(room);
-  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   const result = await signal({
     room,
     agent,
@@ -22559,11 +22922,18 @@ async function run11(argv, io2) {
     issue: optString(parsed, "issue"),
     solo
   });
+  if (!result.sealed) {
+    await clearParked(room, agent).catch(() => {
+    });
+    if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
+  }
   await finishSignal(room, result, io2);
   return 0;
 }
 
 // src/commands/post.ts
+var MAX_BODY_CHARS2 = 16e3;
+var MAX_BODY_BYTES = MAX_BODY_CHARS2 * 4;
 var OPTIONS = [
   "room",
   "agent",
@@ -22597,18 +22967,6 @@ function businessEnv2() {
   env.GIT_TERMINAL_PROMPT = "0";
   return env;
 }
-async function readStdin2() {
-  const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
-  return Buffer.concat(chunks).toString("utf8");
-}
-async function readBodyFile(file) {
-  try {
-    return await readFile7(file, "utf8");
-  } catch {
-    throw new MootError("FILE_NOT_FOUND", `cannot read ${file}`);
-  }
-}
 async function readBody(parsed) {
   const inline = optString(parsed, "body");
   const file = optString(parsed, "body-file");
@@ -22618,12 +22976,17 @@ async function readBody(parsed) {
   if (inline !== void 0 && file !== void 0) {
     throw new MootError("USAGE", "--body and --body-file are mutually exclusive");
   }
+  const limit = {
+    maxBytes: MAX_BODY_BYTES,
+    errorCode: "BODY_TOO_LARGE",
+    errorMessage: `message body must be 1..${MAX_BODY_CHARS2} characters`
+  };
   if (file === void 0) {
     if (inline === void 0) return "";
-    return inline === "-" ? readStdin2() : inline;
+    return inline === "-" ? (await readStdinBounded(limit)).toString("utf8") : inline;
   }
-  if (file === "-") return readStdin2();
-  return readBodyFile(file);
+  if (file === "-") return (await readStdinBounded(limit)).toString("utf8");
+  return (await readFileBounded(file, { ...limit, notFoundMessage: `cannot read ${file}` })).toString("utf8");
 }
 function requireOpt(parsed, key) {
   const value = optString(parsed, key);
@@ -22700,7 +23063,6 @@ async function run12(argv, io2) {
   const reply = replyOpt(parsed);
   const id = optString(parsed, "id");
   await registryRequire(room);
-  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   const control = isControlType(type);
   const to = optString(parsed, "to");
   if (!control && (to === void 0 || to === "")) {
@@ -22723,6 +23085,11 @@ async function run12(argv, io2) {
       wsDirty: optBool(parsed, "ws-dirty"),
       wsTarget: workspace?.dir
     });
+    if (!result2.sealed) {
+      await clearParked(room, agent).catch(() => {
+      });
+      if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
+    }
     await finishSignal(room, result2, io2);
     return 0;
   }
@@ -22740,6 +23107,9 @@ async function run12(argv, io2) {
     wsBranch,
     wsSha
   });
+  await clearParked(room, agent).catch(() => {
+  });
+  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   await notifyParked(room, [result.event]);
   const cursor = short(
     result.duplicate ? await streamTip(new Git(roomGitDir(room))) : result.event.sha
@@ -22756,19 +23126,8 @@ async function run12(argv, io2) {
 }
 
 // src/commands/review.ts
-import { readFile as readFile8 } from "node:fs/promises";
-async function readStdin3() {
-  const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
-  return Buffer.concat(chunks).toString("utf8");
-}
-async function readBodyFile2(file) {
-  try {
-    return await readFile8(file, "utf8");
-  } catch {
-    throw new MootError("FILE_NOT_FOUND", `cannot read ${file}`);
-  }
-}
+var MAX_BODY_CHARS3 = 16e3;
+var MAX_BODY_BYTES2 = MAX_BODY_CHARS3 * 4;
 async function readBody2(parsed) {
   const inline = optString(parsed, "body");
   const file = optString(parsed, "body-file");
@@ -22778,12 +23137,17 @@ async function readBody2(parsed) {
   if (inline !== void 0 && file !== void 0) {
     throw new MootError("USAGE", "--body and --body-file are mutually exclusive");
   }
+  const limit = {
+    maxBytes: MAX_BODY_BYTES2,
+    errorCode: "BODY_TOO_LARGE",
+    errorMessage: `review body must be at most ${MAX_BODY_CHARS3} characters`
+  };
   if (file === void 0) {
     if (inline === void 0) return "";
-    return inline === "-" ? readStdin3() : inline;
+    return inline === "-" ? (await readStdinBounded(limit)).toString("utf8") : inline;
   }
-  if (file === "-") return readStdin3();
-  return readBodyFile2(file);
+  if (file === "-") return (await readStdinBounded(limit)).toString("utf8");
+  return (await readFileBounded(file, { ...limit, notFoundMessage: `cannot read ${file}` })).toString("utf8");
 }
 function requireOpt2(parsed, key) {
   const value = optString(parsed, key);
@@ -22811,9 +23175,9 @@ async function run13(argv, io2) {
   }
   const reply = replyOpt2(parsed);
   await registryRequire(room);
-  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   const body = await readBody2(parsed);
   const result = await reviewCommit({ room, agent, sha, verdict, body, reply });
+  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   await notifyParked(room, [result.event]);
   io2.out(
     `REVIEWED sha=${short(result.target)} verdict=${verdict} by=${agent} note=${result.id} cursor=${short(result.event.sha)}`
@@ -22838,12 +23202,18 @@ async function run14(argv, io2) {
   const agent = resolveAgent(optString(parsed, "agent"));
   const id = requireOpt3(parsed, "id");
   await registryRequire(room);
-  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
   const meta2 = await loadMeta(room);
+  if (io2.sessionPid !== void 0 && isMember(meta2, agent)) {
+    await recordSession(room, agent, io2.sessionPid, { wake: false });
+  }
   const entries = await showMessage(room, id);
   const bodies = new Map(entries.map((entry) => [entry.ev.id, entry.body]));
   const events = entries.map((entry) => entry.ev);
-  const lines = renderEvents(events, bodies, FULL, { room, maxHops: meta2.max_hops });
+  const lines = renderEvents(events, bodies, FULL, {
+    room,
+    maxHops: meta2.max_hops,
+    mcp: io2.mcp !== void 0
+  });
   for (const line of lines) io2.out(line);
   return 0;
 }
@@ -22872,7 +23242,20 @@ async function run15(argv, io2) {
     }
     throw err;
   }
-  if (io2.sessionPid !== void 0) await recordSession(room, agent, io2.sessionPid);
+  if (io2.sessionPid !== void 0) {
+    try {
+      const meta2 = await loadMeta(room);
+      if (isMember(meta2, agent) && !meta2.members[agent].kicked) {
+        await recordSession(room, agent, io2.sessionPid, { wake: false });
+      }
+    } catch (err) {
+      if (isMootError(err) && err.code === "ROOM_NOT_FOUND") {
+        io2.out(`MOOT_ROOM_GONE room=${room}`);
+        return 0;
+      }
+      throw err;
+    }
+  }
   let result;
   try {
     result = await watch({ room, agent, since, timeoutSec, force, signal: io2.signal });
@@ -22886,12 +23269,17 @@ async function run15(argv, io2) {
   const cursor = short(result.cursor);
   switch (result.reason) {
     case "EVENT": {
+      const deliveredMsgIds = result.events.filter((event) => event.kind === "msg").map((event) => event.id);
+      if (deliveredMsgIds.length > 0) {
+        await markSeen(room, agent, deliveredMsgIds).catch(() => {
+        });
+      }
       io2.out(`MOOT_EVENT room=${room} cursor=${cursor} status=${result.status}`);
       const lines = renderEvents(
         result.events,
         result.bodies,
         { maxBodyChars: 2e3, maxTotalChars: 8e3 },
-        { room, superseded: result.superseded }
+        { room, superseded: result.superseded, mcp: io2.mcp !== void 0 }
       );
       for (const line of lines) io2.out(line);
       if (result.omitted > 0) {
@@ -22928,6 +23316,29 @@ async function run15(argv, io2) {
       break;
   }
   return 0;
+}
+
+// src/core/version.ts
+import { readFileSync } from "node:fs";
+var PACKAGE_NAME = "@abracadabrala/moot";
+function readPackageVersion() {
+  if (true) {
+    return "0.1.3";
+  }
+  for (const relative of ["../package.json", "../../package.json", "../../../package.json"]) {
+    try {
+      const raw = readFileSync(new URL(relative, import.meta.url), "utf8");
+      const parsed = JSON.parse(raw);
+      if (typeof parsed !== "object" || parsed === null) continue;
+      const manifest = parsed;
+      if (manifest.name !== PACKAGE_NAME) continue;
+      if (typeof manifest.version === "string" && manifest.version !== "") {
+        return manifest.version;
+      }
+    } catch {
+    }
+  }
+  return "0.0.0";
 }
 
 // src/mcp/server.ts
@@ -23163,10 +23574,16 @@ function ensureInline(value, code) {
   );
 }
 var WAIT_STREAK_LIMIT = 2;
+var RESETS_WAIT_STREAK = {
+  moot_room: /* @__PURE__ */ new Set(["open", "join", "signal"]),
+  moot_msg: /* @__PURE__ */ new Set(["post", "review", "park"]),
+  moot_file: /* @__PURE__ */ new Set(["write", "merge"])
+};
 async function readWaitStreak(room, agent) {
   assertRoomId(room);
+  assertAgentId(agent);
   try {
-    const raw = await readFile9(waitStreakPath(room, agent), "utf8");
+    const raw = await readFile8(waitStreakPath(room, agent), "utf8");
     const count = Number.parseInt(raw.trim(), 10);
     return Number.isFinite(count) && count > 0 ? count : 0;
   } catch {
@@ -23176,18 +23593,33 @@ async function readWaitStreak(room, agent) {
 async function writeWaitStreak(room, agent, count) {
   try {
     assertRoomId(room);
-    if (!await roomExists(room)) return;
-    const target = waitStreakPath(room, agent);
-    await mkdir8(path13.dirname(target), { recursive: true });
-    await writeFile7(target, `${count}
+    assertAgentId(agent);
+    await withRoomLock(room, async () => {
+      const target = waitStreakPath(room, agent);
+      await mkdir8(path13.dirname(target), { recursive: true });
+      const tmp = path13.join(
+        path13.dirname(target),
+        `.${path13.basename(target)}.${process.pid}.${randomBytes9(4).toString("hex")}.tmp`
+      );
+      try {
+        await writeFile7(tmp, `${count}
 `, "utf8");
+        await rename5(tmp, target);
+      } catch (err) {
+        await rm7(tmp, { force: true });
+        throw err;
+      }
+    });
   } catch {
   }
 }
 async function clearWaitStreak(room, agent) {
   try {
     assertRoomId(room);
-    await rm7(waitStreakPath(room, agent), { force: true });
+    assertAgentId(agent);
+    await withRoomLock(room, async () => {
+      await rm7(waitStreakPath(room, agent), { force: true });
+    });
   } catch {
   }
 }
@@ -23379,6 +23811,9 @@ async function runFile2(fields, io2, defaultAgent) {
       pushString(argv, "pr", optionalString(fields, "pr"));
       const content = optionalString(fields, "content");
       const from = optionalString(fields, "from");
+      if (content !== void 0 && from !== void 0) {
+        throw new MootError("USAGE", "use only one of content and from");
+      }
       if (content !== void 0) {
         ensureInline(content, "FILE_TOO_LARGE");
         if (needsFile(content)) {
@@ -23441,29 +23876,17 @@ function errorLine(err) {
 async function callTool(name, argumentsValue, defaultAgent, engine) {
   const fields = asFields(argumentsValue);
   const op = typeof fields.op === "string" ? fields.op : "";
-  if (!(name === "moot_msg" && op === "wait")) await resetWaitStreak(fields, defaultAgent);
   const io2 = collector(engine);
   try {
     const code = await dispatch(name, fields, io2, defaultAgent);
+    if (code === 0 && RESETS_WAIT_STREAK[name]?.has(op) === true) {
+      await resetWaitStreak(fields, defaultAgent);
+    }
     const text = io2.lines.join("\n");
     return code === 0 ? { content: [{ type: "text", text }] } : { content: [{ type: "text", text }], isError: true };
   } catch (err) {
     return { content: [{ type: "text", text: errorLine(err) }], isError: true };
   }
-}
-function readPackageVersion() {
-  for (const relative of ["../package.json", "../../package.json", "../../../package.json"]) {
-    try {
-      const raw = readFileSync2(new URL(relative, import.meta.url), "utf8");
-      const parsed = JSON.parse(raw);
-      if (typeof parsed === "object" && parsed !== null && "version" in parsed) {
-        const version2 = parsed.version;
-        if (typeof version2 === "string" && version2 !== "") return version2;
-      }
-    } catch {
-    }
-  }
-  return "0.0.0";
 }
 function enginePath() {
   return path13.resolve(process.argv[1] ?? process.execPath);
@@ -23672,23 +24095,16 @@ var COMMAND_HELP = {
   _notify: ["USAGE moot _notify --room ID --agent ID --since CURSOR [--clipboard]", "Internal."],
   help: ["USAGE moot help [command]"]
 };
-function readVersion() {
-  for (const relative of ["../package.json", "../../package.json", "../../../package.json"]) {
-    try {
-      const raw = readFileSync3(new URL(relative, import.meta.url), "utf8");
-      const parsed = JSON.parse(raw);
-      if (typeof parsed === "object" && parsed !== null && "version" in parsed) {
-        const version2 = parsed.version;
-        if (typeof version2 === "string" && version2 !== "") return version2;
-      }
-    } catch {
-    }
-  }
-  return "0.0.0";
-}
-var VERSION = readVersion();
+var VERSION = readPackageVersion();
 function isCommand(name) {
   return Object.hasOwn(COMMANDS, name);
+}
+function wantsCommandHelp(args) {
+  for (const arg of args) {
+    if (arg === "--") return false;
+    if (arg === "--help") return true;
+  }
+  return false;
 }
 function printGeneralHelp(io2) {
   io2.out(`moot ${VERSION}`);
@@ -23744,7 +24160,7 @@ async function main(argv, io2) {
     io2.out(`ERR USAGE unknown command: ${name} (run: moot help)`);
     return 2;
   }
-  if (rest.includes("--help")) {
+  if (wantsCommandHelp(rest)) {
     printCommandHelp(io2, name);
     return 0;
   }

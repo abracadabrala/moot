@@ -103,5 +103,6 @@ server process: a command that resolves one room and an agent records it as that
 and GC can mark a room whose members' sessions have all ended dormant. A missing `dormant_at` in an
 older `meta.json` reads as `null`.
 
+```ts
 export interface PeerLiveness { agent: string; state: 'active' | 'recent' | 'idle' | 'gone'; leaseAgeSec: number | null; watcher: boolean; }
 ```

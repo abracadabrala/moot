@@ -971,3 +971,85 @@ describe('signal after SEALED', () => {
     ).toBe('ROOM_SEALED');
   });
 });
+
+describe('drifted round and kick edge cases', () => {
+  it('invalidates a drifted round when kick removes a verifier', async () => {
+    const ws = await businessRepo();
+    const meta = await makeRoom({
+      workspace: ws,
+      members: [
+        ['bob', 'worker', false],
+        ['carol', 'reviewer', false],
+      ],
+    });
+    const git = await roomGit(meta);
+    await addMain(git);
+    await register(meta);
+
+    await signal({ room: meta.id, agent: 'alice', type: 'PROPOSE_DONE', summary: 'round 1' });
+    await wsMove(ws);
+
+    const result = await kick(meta.id, 'bob', 'alice', 'remove bob');
+    expect(result.status).toBe('ACTIVE');
+    expect(result.events.some((ev) => ev.type === 'ROUND_INVALIDATED')).toBe(true);
+    expect(result.events.some((ev) => ev.type === 'MEMBER_KICK')).toBe(true);
+    expect((await stateOf(meta)).status).toBe('ACTIVE');
+  });
+
+  it('invalidates instead of closing unverified when kicking the sole remaining verifier with zero passes', async () => {
+    const meta = await makeRoom({ members: twoMembers() });
+    const git = await roomGit(meta);
+    await addMain(git);
+    await register(meta);
+
+    await signal({ room: meta.id, agent: 'alice', type: 'PROPOSE_DONE', summary: 'round 1' });
+    const result = await kick(meta.id, 'bob', 'alice', 'bob left');
+    expect(result.status).toBe('ACTIVE');
+    expect(result.passes).toEqual([]);
+    expect(result.events.some((ev) => ev.type === 'ROUND_INVALIDATED')).toBe(true);
+    expect(result.events.some((ev) => ev.type === 'CLOSING')).toBe(false);
+    expect((await stateOf(meta)).status).toBe('ACTIVE');
+  });
+
+  it('invalidates a drifted round atomically on PROPOSE_DONE and VERIFY_REJECT', async () => {
+    const ws1 = await businessRepo();
+    const meta1 = await makeRoom({ workspace: ws1, members: twoMembers() });
+    await addMain(await roomGit(meta1));
+    await register(meta1);
+
+    await signal({ room: meta1.id, agent: 'alice', type: 'PROPOSE_DONE', summary: 'round 1' });
+    await wsMove(ws1);
+
+    const proposed = await signal({
+      room: meta1.id,
+      agent: 'alice',
+      type: 'PROPOSE_DONE',
+      summary: 'round 2',
+    });
+    expect(proposed.status).toBe('VERIFYING');
+    expect(proposed.round).toBe(2);
+    expect(proposed.events.map((ev) => ev.type)).toEqual(['ROUND_INVALIDATED', 'PROPOSE_DONE']);
+
+    const ws2 = await businessRepo();
+    const meta2 = await makeRoom({ workspace: ws2, members: twoMembers() });
+    await addMain(await roomGit(meta2));
+    await register(meta2);
+
+    await signal({ room: meta2.id, agent: 'alice', type: 'PROPOSE_DONE', summary: 'round 1' });
+    await wsMove(ws2);
+
+    expect(
+      await errorCode(
+        signal({
+          room: meta2.id,
+          agent: 'bob',
+          type: 'VERIFY_REJECT',
+          summary: 'stale workspace',
+        }),
+      ),
+    ).toBe('WRONG_STATE');
+    const after = await stateOf(meta2);
+    expect(after.status).toBe('ACTIVE');
+    expect(after.verify).toBeNull();
+  });
+});

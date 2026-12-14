@@ -1128,4 +1128,73 @@ describe('watcher end to end', () => {
     expect(result.stdout).toMatch(/^--- CONTROL PROPOSE_DONE from=alice to=all round=1 .*$/m);
     expect(result.stdout).not.toContain('superseded=true');
   });
+
+  it('lets watch resume cleanly alongside a live park --watchdog and clears parked', async () => {
+    const env = await notificationStub();
+    const room = await setupRoom('park-resume', ['bob']);
+    const since = await currentCursor(room);
+    const parked = await moot(
+      ['park', '--room', room, '--agent', 'alice', '--since', since, '--watchdog'],
+      env,
+    );
+    expect(parked.code, parked.stdout).toBe(0);
+    expect(parked.stdout).toMatch(/^RESUME moot watch --room \S+ --agent alice/m);
+    const pid = Number(/watchdog_pid=(\d+)/.exec(parked.stdout)?.[1] ?? 0);
+    expect(pid).toBeGreaterThan(0);
+
+    await waitFor(
+      async () => {
+        try {
+          return (await readMeta(room)).watchers.some(
+            (watcher) => watcher.pid === pid && watcher.kind === 'park',
+          );
+        } catch {
+          return false;
+        }
+      },
+      { timeoutMs: 10_000, what: 'park watchdog registered' },
+    );
+
+    const resumed = await moot(
+      ['watch', '--room', room, '--agent', 'alice', '--since', since, '--timeout', '1'],
+      env,
+    );
+    expect(resumed.code, resumed.stdout).toBe(0);
+    expect(resumed.stdout).not.toContain('AGENT_ID_IN_USE');
+    expect((await readMeta(room)).parked.some((entry) => entry.agent === 'alice')).toBe(false);
+
+    const aborted = await moot(['abort', room, '--reason', 'cleanup', '--yes'], env);
+    expect(aborted.code, aborted.stdout).toBe(0);
+    await waitFor(() => !isAlive(pid), { timeoutMs: 10_000, what: 'watchdog exit' });
+  });
+
+  it('marks watch-delivered messages seen so a later join reports UNREAD 0', async () => {
+    const room = await setupRoom('watch-seen', ['bob']);
+    const since = await currentCursor(room);
+    const watcher = startWatcher(room, 'bob', since, 10);
+    await waitRegistered(room, watcher.pid);
+
+    const posted = await moot([
+      'post',
+      '--room',
+      room,
+      '--agent',
+      'alice',
+      '--to',
+      'bob',
+      '--type',
+      'question',
+      '--body',
+      'delivered by watch',
+    ]);
+    expect(posted.code, posted.stdout).toBe(0);
+
+    const watched = await watcher.done;
+    expect(watched.code, watched.stdout).toBe(0);
+    expect(watched.stdout).toContain('delivered by watch');
+
+    const rejoined = await moot(['join', '--room', room, '--agent', 'bob']);
+    expect(rejoined.code, rejoined.stdout).toBe(0);
+    expect(rejoined.stdout).toMatch(/^UNREAD 0$/m);
+  });
 });

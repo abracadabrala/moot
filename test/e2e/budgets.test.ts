@@ -100,6 +100,7 @@ function cursorOf(out: string): string {
 
 interface PeerBlock {
   kind: 'MESSAGE' | 'FILE';
+  header: string;
   lines: string[];
   /** Peer text between the markers, joined with newlines; the hint is outside. */
   text: string;
@@ -115,7 +116,7 @@ function peerBlocks(out: string): PeerBlock[] {
   for (const line of out.split('\n')) {
     const open = BLOCK_OPEN.exec(line);
     if (open !== null) {
-      current = { kind: open[1] as PeerBlock['kind'], lines: [], text: '' };
+      current = { kind: open[1] as PeerBlock['kind'], header: line, lines: [], text: '' };
       continue;
     }
     if (current === null) continue;
@@ -349,13 +350,15 @@ test('join caps a message body at 1200 characters and points at show', async () 
   expect(joined.stdout).toContain('UNREAD 1');
   expect(joined.stdout).toContain(`--- MSG ${messageId} from=alice to=bob`);
 
-  const blocks = peerBlocks(joined.stdout).filter((block) => block.kind === 'MESSAGE');
+  const blocks = peerBlocks(joined.stdout).filter(
+    (block) => block.kind === 'MESSAGE' && !block.header.includes('from=spec'),
+  );
   expect(blocks).toHaveLength(1);
   expect(blocks[0]?.text).toHaveLength(1200);
 
   const hint = `[truncated 800 chars: moot show --room ${room.id} --id ${messageId}]`;
   expect(joined.stdout).toContain(hint);
-  expect(joined.stdout.indexOf('<<<END_UNTRUSTED_PEER_MESSAGE')).toBeLessThan(
+  expect(joined.stdout.lastIndexOf('<<<END_UNTRUSTED_PEER_MESSAGE')).toBeLessThan(
     joined.stdout.indexOf(hint),
   );
 
@@ -549,7 +552,9 @@ test('open accepts a 4000-character spec and rejects 4001', async () => {
   const end = lines.findIndex((line, index) => index > start && line.startsWith('== MOOT RULES '));
   expect(start).toBeGreaterThanOrEqual(0);
   expect(end).toBeGreaterThan(start);
-  expect(lines.slice(start + 1, end).join('\n')).toHaveLength(4000);
+  const specBlocks = peerBlocks(lines.slice(start + 1, end).join('\n'));
+  expect(specBlocks).toHaveLength(1);
+  expect(specBlocks[0]?.text).toHaveLength(4000);
 
   const tooLong = await moot([
     'open',
@@ -749,7 +754,7 @@ test('CLI output has no indented JSON and no sha longer than seven characters', 
   }
 });
 
-const SKIPPED_DIRS = new Set(['node_modules', 'dist', 'bin', 'coverage', '.git']);
+const SKIPPED_DIRS = new Set(['node_modules', 'coverage', '.git']);
 
 async function* walkTextFiles(dir: string): AsyncGenerator<string> {
   let entries: Dirent[];
@@ -769,7 +774,7 @@ async function* walkTextFiles(dir: string): AsyncGenerator<string> {
   }
 }
 
-test('repository text files contain no absolute personal path', async () => {
+test('repository and built artifacts contain no absolute personal path', async () => {
   const root = repoRootDir();
   const home = os.homedir();
   // DESIGN 9's output examples use a one-segment placeholder as the user name;

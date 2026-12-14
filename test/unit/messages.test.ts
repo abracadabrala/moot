@@ -794,3 +794,77 @@ describe('show command', () => {
     expect(text).toContain('<<<END_UNTRUSTED_PEER_MESSAGE nonce=');
   });
 });
+
+describe('ping-pong broadcast and cross-issue id guards', () => {
+  it('blocks alternating --to all back-and-forth while allowing an uninvolved third agent', async () => {
+    const room = await makeRoom('alice');
+    await addMemberTo(room.id, 'bob');
+    await addMemberTo(room.id, 'carol');
+    await register(room);
+
+    for (let i = 0; i < 8; i += 1) {
+      const from = i % 2 === 0 ? 'alice' : 'bob';
+      await postMessage({
+        room: room.id,
+        agent: from,
+        issue: `iss_pp_${i}`,
+        to: 'all',
+        type: 'question',
+        reply: true,
+        body: `turn ${i}`,
+      });
+    }
+
+    const blocked = await errorOf(
+      postMessage({
+        room: room.id,
+        agent: 'alice',
+        issue: 'iss_pp_8',
+        to: 'all',
+        type: 'question',
+        reply: true,
+        body: 'turn 8',
+      }),
+    );
+    expect(blocked.code).toBe('PINGPONG_LIMIT');
+
+    const thirdParty = await postMessage({
+      room: room.id,
+      agent: 'carol',
+      issue: 'iss_pp_carol',
+      to: 'all',
+      type: 'info',
+      reply: true,
+      body: 'moderator check-in',
+    });
+    expect(thirdParty.issue).toBe('iss_pp_carol');
+  });
+
+  it('rejects reusing the same message id on a different issue', async () => {
+    const room = await makeRoom('alice');
+    await register(room);
+
+    await postMessage({
+      room: room.id,
+      agent: 'alice',
+      issue: 'iss_one',
+      to: 'all',
+      type: 'info',
+      id: 'custom-shared-id',
+      body: 'first issue',
+    });
+
+    const dup = await errorOf(
+      postMessage({
+        room: room.id,
+        agent: 'alice',
+        issue: 'iss_two',
+        to: 'all',
+        type: 'info',
+        id: 'custom-shared-id',
+        body: 'second issue',
+      }),
+    );
+    expect(dup.code).toBe('DUPLICATE_ID');
+  });
+});

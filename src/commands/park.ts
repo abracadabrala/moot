@@ -23,14 +23,15 @@ export async function run(argv: string[], io: Io): Promise<number> {
   const since = optString(parsed, 'since') ?? null;
 
   await registryRequire(room);
-  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
   const result = await park({
     room,
     agent,
     since,
     clipboard: optBool(parsed, 'clipboard', false),
     watchdog: optBool(parsed, 'watchdog', false),
+    engine: io.mcp?.engine,
   });
+  if (io.sessionPid !== undefined) await recordSession(room, agent, io.sessionPid);
 
   const watchdog = result.watchdogPid === null ? '' : ` watchdog_pid=${result.watchdogPid}`;
   io.out(`PARKED room=${room} agent=${agent} notify=writer${watchdog}`);

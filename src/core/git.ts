@@ -80,7 +80,7 @@ export interface PreparedNotes {
   update: RefUpdate;
 }
 
-let cachedEmptyTree: string | null = null;
+const cachedEmptyTrees = new Map<string, string>();
 
 function oneLine(text: string): string {
   return (
@@ -103,6 +103,7 @@ function gitEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const key of SCRUBBED_ENV) delete env[key];
   env.GIT_CONFIG_NOSYSTEM = '1';
+  env.GIT_CONFIG_GLOBAL = '/dev/null';
   env.GIT_TERMINAL_PROMPT = '0';
   if (extra !== undefined) Object.assign(env, extra);
   return env;
@@ -203,9 +204,10 @@ export class Git {
     return execGit([`--git-dir=${this.dir}`, ...CONFIG_ARGS, ...args], opts);
   }
 
-  /** The empty tree, written into the object database and cached per process. */
+  /** The empty tree, written into this repository's object database and cached per repo. */
   async emptyTree(): Promise<string> {
-    if (cachedEmptyTree !== null) return cachedEmptyTree;
+    const cached = cachedEmptyTrees.get(this.dir);
+    if (cached !== undefined) return cached;
     const { code, stdout, stderr } = await this.run(
       ['hash-object', '-t', 'tree', '-w', '--stdin'],
       {
@@ -214,7 +216,7 @@ export class Git {
     );
     const sha = stdout.trim();
     if (code !== 0 || !SHA.test(sha)) throw gitError('hash-object -t tree', stderr || stdout);
-    cachedEmptyTree = sha;
+    cachedEmptyTrees.set(this.dir, sha);
     return sha;
   }
 

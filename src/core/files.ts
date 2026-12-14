@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, realpath, rm, stat, writeFile as writeFs } from 'node:fs/promises';
+import { lstat, mkdir, readlink, realpath, rm, stat, writeFile as writeFs } from 'node:fs/promises';
 import nodePath from 'node:path';
 import type { RoomMeta, RoomStatus, StreamEvent } from '../types';
 import { MootError } from './errors';
@@ -7,7 +7,7 @@ import { Git, type TreeEntry } from './git';
 import { newUlid, nowIso } from './ids';
 import { withRoomLock } from './lock';
 import { mootHome, roomDir, roomGitDir } from './paths';
-import { assertAgentId, assertRoomId, loadMeta, saveMeta } from './room';
+import { assertAgentId, assertRoomId, loadMeta, saveMeta, touchLease } from './room';
 import { deriveState } from './state';
 import { prepareEvent, REFS, streamTip } from './stream';
 
@@ -88,8 +88,9 @@ function assertFilePath(filePath: string): void {
   }
   for (const segment of filePath.split('/')) {
     if (segment === '') reject('must not contain an empty segment');
+    if (segment === '.') reject('must not contain a "." segment');
     if (segment === '..') reject('must not contain a ".." segment');
-    if (segment === '.git') reject('must not contain a ".git" segment');
+    if (segment.toLowerCase() === '.git') reject('must not contain a ".git" segment');
   }
 }
 
@@ -411,6 +412,7 @@ export async function writeFile(
       }),
     );
     await git.updateRefs([{ ref: fullRef, next: commit, expected: existing }, prepared.update]);
+    await touchLease(room, agent);
     meta.updated_at = nowIso();
     await saveMeta(meta);
 
@@ -485,6 +487,7 @@ export async function mergePr(
         }),
       );
       await git.updateRefs([{ ref: REFS.main, next: prTip, expected: null }, prepared.update]);
+      await touchLease(room, agent);
       meta.updated_at = nowIso();
       await saveMeta(meta);
       return { commit: prTip, stat, cursor: prepared.sha };
@@ -523,6 +526,7 @@ export async function mergePr(
     );
     await git.updateRefs([{ ref: REFS.main, next: commit, expected: mainTip }, prepared.update]);
     const stat = await diffStat(git, mainTree, commit);
+    await touchLease(room, agent);
     meta.updated_at = nowIso();
     await saveMeta(meta);
     return { commit, stat, cursor: prepared.sha };
@@ -537,17 +541,61 @@ function within(parent: string, child: string): boolean {
   return child === parent || child.startsWith(`${parent}${nodePath.sep}`);
 }
 
-/** Resolves symlinks for the parts of the path that already exist. */
+/**
+ * Resolves symlinks across every existing ancestor, so a multi-level non-existent
+ * path under a symlinked parent still resolves to its real target directory.
+ */
 async function canonical(target: string): Promise<string> {
-  try {
-    return await realpath(target);
-  } catch {
-    // The destination does not exist yet; its parent may still be a symlink.
+  const abs = nodePath.resolve(target);
+  const tail: string[] = [];
+  let current = abs;
+  for (;;) {
+    try {
+      const resolved = await realpath(current);
+      return tail.length === 0 ? resolved : nodePath.join(resolved, ...tail.reverse());
+    } catch {
+      const parent = nodePath.dirname(current);
+      if (parent === current) return abs;
+      tail.push(nodePath.basename(current));
+      current = parent;
+    }
   }
-  try {
-    return nodePath.join(await realpath(nodePath.dirname(target)), nodePath.basename(target));
-  } catch {
-    return nodePath.resolve(target);
+}
+
+/** Resolves a symlink target chain (including dangling symlinks) up to 40 hops. */
+async function resolveDestination(destination: string): Promise<string> {
+  let current = await canonical(destination);
+  for (let depth = 0; depth < 40; depth += 1) {
+    let info: Awaited<ReturnType<typeof lstat>>;
+    try {
+      info = await lstat(current);
+    } catch {
+      return canonical(current);
+    }
+    if (!info.isSymbolicLink()) return canonical(current);
+    const linkTarget = await readlink(current);
+    const next = nodePath.isAbsolute(linkTarget)
+      ? linkTarget
+      : nodePath.resolve(nodePath.dirname(current), linkTarget);
+    current = await canonical(next);
+  }
+  throw new MootError(
+    'EXPORT_FORBIDDEN',
+    `refusing to export through excessive symlink depth: ${destination}`,
+  );
+}
+
+async function assertExportAllowed(
+  home: string,
+  roomPath: string,
+  destination: string,
+): Promise<void> {
+  const target = await resolveDestination(destination);
+  if (within(home, target) || within(roomPath, target)) {
+    throw new MootError(
+      'EXPORT_FORBIDDEN',
+      `refusing to export into the moot data directory: ${target}`,
+    );
   }
 }
 
@@ -577,22 +625,17 @@ export async function exportFile(
 
   const home = await canonical(mootHome());
   const roomPath = await canonical(roomDir(room));
-  const target = await canonical(destination);
-  if (within(home, target) || within(roomPath, target)) {
-    throw new MootError(
-      'EXPORT_FORBIDDEN',
-      `refusing to export into the moot data directory: ${target}`,
-    );
-  }
+  await assertExportAllowed(home, roomPath, destination);
 
   if (!opts.force) {
-    const exists = await stat(destination).catch(() => null);
+    const exists = await lstat(destination).catch(() => null);
     if (exists !== null) {
       throw new MootError('EXPORT_EXISTS', `destination exists: ${destination} (use --force)`);
     }
   }
 
   await mkdir(nodePath.dirname(destination), { recursive: true });
+  await assertExportAllowed(home, roomPath, destination);
   try {
     await writeFs(destination, content, { flag: opts.force === true ? 'w' : 'wx' });
   } catch (err) {
