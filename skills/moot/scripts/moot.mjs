@@ -23323,7 +23323,7 @@ import { readFileSync } from "node:fs";
 var PACKAGE_NAME = "@abracadabrala/moot";
 function readPackageVersion() {
   if (true) {
-    return "0.1.3";
+    return "0.2.0";
   }
   for (const relative of ["../package.json", "../../package.json", "../../../package.json"]) {
     try {
