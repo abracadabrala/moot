@@ -399,7 +399,7 @@ describe('runChecks end-to-end on fixture repository', () => {
       await mkdir(path.join(tmp, 'assets', 'brand'), { recursive: true });
       await mkdir(path.join(tmp, 'docs'), { recursive: true });
       await mkdir(path.join(tmp, 'skills', 'moot', 'references'), { recursive: true });
-      await mkdir(path.join(tmp, '.github', 'workflows'), { recursive: true });
+      await mkdir(path.join(tmp, '.github'), { recursive: true });
 
       await writeFile(path.join(tmp, 'assets', 'brand', 'icon.png'), 'png');
       await writeFile(
