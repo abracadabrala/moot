@@ -18,7 +18,7 @@ assignees: ''
 
 - Moot version (from `.claude-plugin/plugin.json` or git tag/commit):
 - Agent runtime(s) and model(s):
-- Channel used (Local `.moot/`, GitHub Issue, Remote Git branch):
+- Channel used (Local `.moot/` or `~/.moot/`, GitHub Issue, Remote Git branch):
 - OS:
 
 ## Relevant excerpt

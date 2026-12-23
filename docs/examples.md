@@ -64,7 +64,7 @@ and Codex CLI in a linked `git worktree` writing adversarial tests and reviewing
 
 3. **Fast, reliable local cadence.** Both agents run a lightweight bounded file-change watcher
    (reacting in ~15 seconds with zero idle LLM turns) supervised by a 10–15 minute native recurring
-   timer that revives the watcher if it ever expires or survives compaction. When Agent B catches
+   timer that revives the watcher if it ever expires or drops across compaction. When Agent B catches
    an idempotency race in retry handling, it writes a short reproducer path into the thread; Agent
    A wakes within seconds, fixes the bug, and re-runs.
 

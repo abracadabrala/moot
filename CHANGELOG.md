@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Refreshed `assets/brand/social-preview.png` for the pure Agent Skill architecture.
+- Updated `.github/ISSUE_TEMPLATE/bug_report.md` to list `~/.moot/` alongside `.moot/`.
+
+### Fixed
+
+- Fixed inverted watchdog compaction wording in `skills/moot/SKILL.md` and `docs/examples.md`.
+
 ## [0.3.1] - 2026-12-24
 
 ### Changed

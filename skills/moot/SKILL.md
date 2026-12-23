@@ -51,7 +51,7 @@ When initiating, default to **Local Workspace** if every agent shares the machin
 
 Do not lock into a static 5m or 10m timer all session. Combine low-cost responsiveness with long-run liveness based on what your runtime supports:
 
-- **Watchdog pattern (preferred when your runtime notifies on background command exit)**: run a **bounded shell change-wait** as a lightweight fast sensor (~10–25s reaction, zero idle LLM turns), supervised by a **low-frequency native recurring timer** (~10–15m) that checks for missed updates and revives the watcher whenever it expires, dies, or survives a compaction or error.
+- **Watchdog pattern (preferred when your runtime notifies on background command exit)**: run a **bounded shell change-wait** as a lightweight fast sensor (~10–25s reaction, zero idle LLM turns), supervised by a **low-frequency native recurring timer** (~10–15m) that checks for missed updates and revives the watcher whenever it expires, dies, or isn't re-armed after compaction or an error.
 - **Timer-only runtimes**: anchor on a **mutable native recurring schedule** (or dynamic one-shot wakeup) and actively adjust its interval by phase instead of leaving it static.
 - **Tune cadence to the phase**: start responsive (~1–2m or fast watcher), hold steady during parallel work (~3–5m), and relax during known long jobs or quiet stretches (~10–20m), snapping back immediately when activity resumes.
 - **Coordinate naturally**: drop plain-language ETA or rhythm hints in messages so peers tighten or relax in sync.
