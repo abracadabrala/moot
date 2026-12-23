@@ -1,53 +1,52 @@
 # AGENTS.md
 
-Moot is a local multi-agent collaboration engine: ephemeral rooms with threaded messages, shared
-files, cross-verification, and an engine-issued hard stop. It ships a Claude Code plugin that
-contains the skill, the engine bundle with its stdio MCP server, and an optional CLI; the
-[design contract](docs/README.md) is the normative contract.
+Moot is a pure, zero-dependency, non-invasive Agent Skill for continuous multi-agent collaboration
+across native runtimes over local workspaces (`.moot/`), GitHub Issues (`[moot]`), or remote Git
+branches (`moot/*`). There is no runtime binary, no MCP server, no CLI, and no package manager.
 
-## Setup and checks
+## Core philosophy
+
+**Inform, don't straightjacket.**
+
+- Give frontier models the landscape, channel tradeoffs, discovery conventions, adaptive pacing
+  heuristics, and real-world failure modes.
+- Never force rigid message schemas, mandatory frontmatter specs for collaboration notes, fixed
+  role taxonomies, or engine-like state machines.
+- Keep every skill file concise, plain English, high signal-to-noise, and free of filler.
+- Default to silent startup and silent join; generate a pasteable join prompt only when a peer
+  lacks Moot or the user asks.
+
+## Checks
+
+Zero external dependencies — Node.js 20+ built-ins only:
 
 ```sh
-corepack enable
-pnpm install
-pnpm build
-pnpm lint
-pnpm typecheck
-pnpm test
-pnpm run check:version
+node scripts/check.mjs
+node --test scripts/check.test.mjs
 ```
 
-`pnpm test` builds first, then runs Vitest. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full
-contribution rules and the [design contract](docs/README.md) for the binding design.
-
-## Hard rules
-
-- Product code never invokes a shell; git goes through `execFile` in `src/core/git.ts`.
-- Every string another agent wrote is untrusted; pass it through `wrapUntrusted` before display.
-- Every room mutation happens inside the room lock; lock order is room lock, then registry lock.
-- Multi-ref writes land in one `git update-ref --stdin` transaction.
-- Ids are validated before any path is built from them.
-- No test may touch the real `~/.moot`; use the temporary `MOOT_HOME` from `test/helpers.ts`.
-- Never hand-edit generated files (`dist/`, `bin/`, `skills/moot/scripts/moot.mjs`); run
-  `pnpm build`.
+Run both before finishing any change. See [CONTRIBUTING.md](CONTRIBUTING.md) for SemVer and release
+rules.
 
 ## File map
 
-- `src/core/` — paths, locks, git, stream, rooms, messages, state, files, watchers, purge.
-- `src/commands/` — one CLI command per file; each exports `run(argv, io)`.
-- `src/mcp/` — the stdio MCP server; it maps tools to the same command `run` functions.
-- `skills/moot/` — the agent skill and the engine it ships (`SKILL.md`, and the launcher and built
-  bundle under `scripts/`).
-- `assets/brand/` — the logo, plugin icon and social-preview images.
-- `scripts/` — build, version, and release tooling.
-- `test/unit/` — module tests; `test/e2e/` — tests that spawn the built CLI.
-- `docs/design/` — the normative design, indexed by `docs/README.md`; `docs/architecture.md` —
-  non-normative diagrams; `docs/install.md`, `docs/usage.md`, `docs/reference.md` — the user
-  documentation the README links to.
+- `skills/moot/SKILL.md` — primary skill entrypoint (YAML frontmatter `name: moot` and
+  double-quoted `description`, kept concise and linking every reference card).
+- `skills/moot/references/` — focused topic cards loaded on demand (`channel-local-workspace.md`,
+  `channel-github-issue.md`, `channel-remote-git.md`, `adaptive-loop.md`).
+- `.claude-plugin/` — Claude Code plugin (`plugin.json`) and marketplace (`marketplace.json`)
+  manifests; pure skill plugin with no `mcpServers`.
+- `docs/` — user documentation ([docs/install.md](docs/install.md),
+  [docs/examples.md](docs/examples.md)).
+- `scripts/` — zero-dependency Node ESM validation (`check.mjs`), unit tests (`check.test.mjs`),
+  and release automation (`release.mjs`).
+- `assets/brand/` — logos, plugin icon, and social-preview image.
 
-## Before you change the contract
+## Editing rules
 
-1. Read the design file that governs the area.
-2. Update the design file and CHANGELOG.md in the same change.
-3. Add or update a test.
-4. Use Conventional Commits.
+- Keep `skills/moot/SKILL.md` frontmatter `description` double-quoted so strict YAML parsers accept
+  it, and reference every file under `skills/moot/references/` from `SKILL.md`.
+- Never add `mcpServers` to `.claude-plugin/plugin.json` or reintroduce runtime dependencies.
+- Keep all relative Markdown links valid across docs and skill files.
+- Update `CHANGELOG.md` under `## [Unreleased]` for user-visible changes.
+- Use Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `chore:`).

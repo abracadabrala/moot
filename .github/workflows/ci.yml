@@ -14,37 +14,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-latest, macos-latest ]
-        node: [ 20, 22, 24 ]
+        os: [ubuntu-latest, macos-latest]
+        node: [20, 22]
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - name: Enable corepack
-        run: corepack enable
-
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
-          cache: pnpm
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Run repository checks
+        run: node scripts/check.mjs
 
-      - name: Lint
-        run: pnpm lint
-
-      - name: Typecheck
-        run: pnpm typecheck
-
-      - name: Test
-        run: pnpm test
-
-      - name: Check version
-        run: pnpm run check:version
-
-      - name: Verify generated files are up to date
-        run: git diff --exit-code skills/moot/scripts/moot.mjs THIRD_PARTY_NOTICES.md
+      - name: Run check script tests
+        run: node --test scripts/check.test.mjs

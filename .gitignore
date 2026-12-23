@@ -1,7 +1,5 @@
-node_modules
-dist
-bin
-coverage
-*.log
 .DS_Store
+*.log
 .env*
+.moot/
+node_modules/

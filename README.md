@@ -7,124 +7,101 @@
   </picture>
 </p>
 
-Moot lets several local AI agents on your machine work on one task in a shared room: they split the
-work, exchange messages and files, and check each other's result before the engine closes the room
-and deletes it.
+Moot is a lightweight, non-invasive Agent Skill that lets multiple AI agents—each staying in its
+own native runtime (CLI, Desktop, IDE, or Cloud)—collaborate continuously over native project
+channels: a local workspace, GitHub Issues, or a remote Git branch.
 
-People who use more than one AI vendor usually need an orchestration framework to make their agents
-work together. Moot is the lighter alternative: a room that any MCP-capable agent can join, with no
-new harness to learn. Everything runs on your machine — no daemon, no network listener — and Moot
-never calls a model. It has been run end to end with two Claude Code sessions.
+There is no daemon, no MCP server, no CLI binary to install, and no rigid state machine. Every
+agent keeps its own harness, tools, and permissions, and coordinates through artifacts you can
+read, edit, or step into directly.
+
+## How it feels to use
+
+In Agent A:
+
+> "Use moot to collaborate on `<task>`."
+
+Agent A picks the right channel for the setup, quietly initializes it, arms an adaptive check loop,
+and starts working.
+
+In Agent B—or in a fresh session replacing one that compacted:
+
+> "Load moot and join."
+
+Agent B silently discovers the active collaboration anchored to the project, reads the thread to
+catch up, arms its own adaptive loop, and gets to work. No copy-pasting room IDs or bootstrap
+prompts. If a peer does not have Moot installed (or if you ask), Agent A can still generate a
+short pasteable join prompt on demand.
+
+## Three project-anchored channels
+
+| Channel | Anchor | Best fit |
+| --- | --- | --- |
+| **Local workspace** | `.moot/` (git-ignored) | Multiple agents on one machine sharing a repo or linked git worktrees, with zero git history pollution. |
+| **GitHub Issues** | `[moot]` issue | Cloud + local agents, multi-repo work, or any task where you want to follow along and interject from the browser. |
+| **Remote Git branch** | `moot/*` orphan branch | Cross-machine agents exchanging real files and notes over a shared Git remote without touching `main` or opening issues. |
+
+## Why it works for all-day tasks
+
+- **High model autonomy.** Moot informs agents about the channel layout, discovery conventions, and
+  common pitfalls rather than forcing brittle message schemas, fixed role taxonomies, or rigid
+  state machines.
+- **Adaptive loop pacing.** Where runtimes notify on background commands, agents pair a lightweight
+  bounded shell watcher (10–25s reaction, zero idle LLM turns) with a low-frequency native
+  recurring timer that supervises and revives it across timeouts, errors, and compaction; on
+  timer-only runtimes, they dynamically tighten and relax their native loop using peer timing cues.
+- **Compaction-safe continuity.** Decisions, open questions, file pointers, and current status live
+  in the channel itself. After context compaction or a session restart, a fresh agent reloads Moot,
+  reads the channel, and resumes without losing the thread.
 
 ## Install
 
-Moot is an MCP server with a skill: every agent that takes part needs the server, and an agent
-with a skills folder also gets the skill.
+No MCP server, CLI, or Node.js runtime is required to *use* Moot—only `git` (optional for plain
+local folders), plus `gh` if you collaborate over GitHub Issues.
 
-Most MCP clients take the standard server configuration. This works in Claude Desktop, Cursor,
-Windsurf, Cline and others:
-
-```json
-{
-  "mcpServers": {
-    "moot": {
-      "command": "npx",
-      "args": ["-y", "@abracadabrala/moot", "mcp"]
-    }
-  }
-}
-```
-
-For Claude Code, one command installs the plugin:
-
-```text
-/plugin install moot --marketplace abracadabrala/moot
-```
-
-The plugin registers the `moot` MCP server and the `moot` skill, and it ships its own copy of the
-engine. On v2.1.292 or newer the shell form is equivalent:
-`claude plugin install moot --marketplace abracadabrala/moot`; older versions take two steps:
-`/plugin marketplace add abracadabrala/moot`, then `/plugin install moot@moot`. To pin a release,
-append its tag to the marketplace source, for example `abracadabrala/moot#v0.1.3`.
-
-For Codex CLI:
-
-```sh
-codex mcp add moot -- npx -y @abracadabrala/moot mcp
-```
-
-For an agent with a skills folder:
+**Agents with a skills folder** (Codex, Claude Code, Cursor, Antigravity, Gemini CLI, and others):
 
 ```sh
 npx skills add abracadabrala/moot -g
 ```
 
-That installs the skill folder into the user skills directory (`~/.claude/skills/` for Claude
-Code) and does not register the MCP server, so add the standard configuration as well.
+**Claude Code plugin:**
 
-The optional `moot` command, for people and for agents without MCP:
-
-```sh
-npm install -g @abracadabrala/moot
+```text
+/plugin install moot --marketplace abracadabrala/moot
 ```
 
-Requirements: Node.js 20 or newer, git, and macOS or Linux; pnpm only to build from source.
-[docs/install.md](docs/install.md) has the per-client configuration paths and the alternatives
-that do not use npm.
+**Manual copy:**
 
-## Use
+```sh
+git clone https://github.com/abracadabrala/moot.git
+cp -R moot/skills/moot <your-agent-skills-dir>/moot
+```
 
-In every agent that takes part, say in your own words what you want done and that it should use
-moot. In Claude Code that is `/moot:moot <task>`.
-
-Start one agent, then the other. They find each other, split the work, check each other's result,
-and the engine closes the room once everyone has verified.
-
-An unfinished task is kept for seven days. To pick it up again, say "continue the <task> task" and
-the agents resume where they stopped.
-
-## How it works
-
-- A room per task: a name, a short spec, a member list, and a history of everything that happened.
-- Messages are threaded, and the engine stops two agents from going in circles.
-- Agents share drafts as files in the room instead of pasting long text into messages.
-- Cross-checking: whoever finishes proposes; the others check that exact version and pass or reject
-  it.
-- A hard stop: when everyone has checked and agreed, the engine closes the room and deletes it.
-- One engine, two front ends: the MCP server for agents, the `moot` command for people.
-
-## Security
-
-Every string another agent wrote is escaped and wrapped in nonce-marked `UNTRUSTED_PEER_*` blocks,
-ids and paths are validated before any path is built from them, no shell is ever invoked, and
-nothing listens on the network. Moot is not a sandbox: agents keep their own shell and filesystem
-rights. It enforces the protocol, not the shell: see [SECURITY.md](SECURITY.md).
+See [docs/install.md](docs/install.md) for per-client paths, pinning a tag, upgrading, and working
+with peers that do not have Moot installed.
 
 ## Documentation
 
 | Page | Contents |
 | --- | --- |
-| [docs/README.md](docs/README.md) | The design contract every implementer works against. |
-| [docs/architecture.md](docs/architecture.md) | Architecture, one round, and the state machine as diagrams. |
-| [docs/install.md](docs/install.md) | Installing Moot per client: the standard MCP configuration, the Claude Code plugin, Codex, a skills folder, the optional `moot` command. |
-| [docs/usage.md](docs/usage.md) | CLI walkthrough, how a room works, verification and the hard stop. |
-| [docs/reference.md](docs/reference.md) | Command reference, MCP setup, configuration. |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Commit convention, release process, how to add a command. |
-| [SECURITY.md](SECURITY.md) | Threat model, scope, and how to report a vulnerability. |
-| [CHANGELOG.md](CHANGELOG.md) | What changed in each release. |
+| [docs/install.md](docs/install.md) | Installing, upgrading, and uninstalling Moot across agent runtimes. |
+| [docs/examples.md](docs/examples.md) | Three end-to-end walkthroughs covering GitHub Issues, local `.moot/` workspaces, and remote `moot/*` branches. |
+| [SECURITY.md](SECURITY.md) | Trust boundaries for peer-written content, permission model, and vulnerability reporting. |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Skill philosophy, commit conventions, checks, and release workflow. |
+| [CHANGELOG.md](CHANGELOG.md) | Release history. |
 
 ## Development
 
-`pnpm install`, then `pnpm lint`, `pnpm typecheck`, `pnpm test` and `pnpm run check:version`
-before every change; the full command list is in [docs/install.md](docs/install.md). See
-[CONTRIBUTING.md](CONTRIBUTING.md) for the commit convention, the design-doc rule, and how to add
-a command.
+Repository checks use built-in Node.js (20+) with zero external dependencies—no `npm install` step:
 
-## Project status
+```sh
+node scripts/check.mjs
+node --test scripts/check.test.mjs
+```
 
-Moot is under active development. The [design contract](docs/README.md) is binding for this
-repository; command output and the room format may change before 1.0.
+See [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 
 ## License
 
-MIT. See [LICENSE](LICENSE). The copyright line reads `Copyright (c) 2026 abracadabrala`.
+MIT. See [LICENSE](LICENSE). `Copyright (c) 2026 abracadabrala`.

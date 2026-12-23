@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report a defect in Moot
+about: Report a problem with Moot skill guidance or checks
 title: ''
 labels: bug
 assignees: ''
@@ -16,14 +16,15 @@ assignees: ''
 
 ## Environment
 
-- Moot version (`moot --version`):
-- Node version (`node --version`):
+- Moot version (from `.claude-plugin/plugin.json` or git tag/commit):
+- Agent runtime(s) and model(s):
+- Channel used (Local `.moot/`, GitHub Issue, Remote Git branch):
 - OS:
 
-## Output
+## Relevant excerpt
 
 ```
-Paste the command and its output, including any ERR line.
+Paste the relevant command, channel excerpt, or error output.
 ```
 
 ## Additional context

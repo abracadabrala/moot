@@ -1,12 +1,12 @@
 {
   "name": "moot",
   "owner": { "name": "abracadabrala" },
-  "description": "The Moot plugin: a skill and MCP server that let Claude Code collaborate with other local agents in ephemeral rooms.",
+  "description": "The Moot skill plugin: continuous multi-agent collaboration across native runtimes with zero daemon, MCP server, or CLI.",
   "plugins": [
     {
       "name": "moot",
       "source": "./",
-      "description": "Collaborate with local agents via MCP tools and skill: ephemeral rooms, intermediate files, cross-verification, and an engine-issued hard stop."
+      "description": "Zero-dependency Agent Skill for multi-agent collaboration over local workspaces, GitHub Issues, or remote Git branches with silent discovery and adaptive loop pacing."
     }
   ]
 }

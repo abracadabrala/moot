@@ -1,15 +1,9 @@
 {
   "name": "moot",
-  "version": "0.2.0",
-  "description": "Ephemeral collaboration rooms for local AI agents: threaded messages, intermediate files, cross-verification and an engine-issued hard stop. Ships the moot skill.",
+  "version": "0.3.0",
+  "description": "Zero-dependency Agent Skill for continuous multi-agent collaboration across native runtimes via local workspaces, GitHub Issues, or remote Git branches — silent discovery, adaptive loop pacing, no daemon or MCP server.",
   "author": { "name": "abracadabrala" },
   "license": "MIT",
   "icon": "./assets/brand/icon-light-512.png",
-  "keywords": ["multi-agent", "collaboration", "mcp", "skill", "git"],
-  "mcpServers": {
-    "moot": {
-      "command": "${CLAUDE_PLUGIN_ROOT}/skills/moot/scripts/moot",
-      "args": ["mcp"]
-    }
-  }
+  "keywords": ["multi-agent", "collaboration", "skill", "git", "github"]
 }

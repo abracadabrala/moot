@@ -4,8 +4,7 @@
 
 ## Checklist
 
-- [ ] This change follows the [design contract](../docs/README.md), or the deviation has a documented
-      decision there.
-- [ ] `pnpm lint`, `pnpm typecheck`, and `pnpm test` pass.
+- [ ] `node scripts/check.mjs` and `node --test scripts/check.test.mjs` pass.
+- [ ] Skill edits stay concise and follow "inform, don't straightjacket".
+- [ ] User-visible changes are noted under `## [Unreleased]` in `CHANGELOG.md`.
 - [ ] Commits follow Conventional Commits.
-- [ ] Behavior changes have tests.

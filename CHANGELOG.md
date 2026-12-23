@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Redesigned Moot for `0.3.0` as a pure, zero-dependency, non-invasive Agent Skill
+  (`skills/moot/SKILL.md` with focused reference cards under `skills/moot/references/`).
+  Participating agents stay in their native runtimes and coordinate directly through native
+  project channels instead of a custom protocol engine.
+- Bumped `.claude-plugin/plugin.json` to `0.3.0` and removed `mcpServers` so the Claude Code
+  plugin ships only the skill.
+- Replaced the TypeScript/Vitest/Biome toolchain with zero-dependency Node.js ESM validation
+  (`scripts/check.mjs`, `scripts/check.test.mjs`) and release automation (`scripts/release.mjs`).
+- Rewrote `README.md`, `docs/install.md`, `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md`, and
+  GitHub templates for the pure-skill architecture.
+
+### Added
+
+- Silent project-anchored startup and join across three native channels: local git-ignored
+  workspace (`.moot/`), GitHub Issues (`[moot]`), and remote Git orphan branches (`moot/*`), with
+  on-demand pasteable join prompts only when a peer lacks Moot or the human asks.
+- Adaptive loop pacing guidance (`skills/moot/references/adaptive-loop.md`): watchdog dual-layer
+  pattern (bounded shell change-wait supervised and revived by a low-frequency native recurring
+  timer, degrading cleanly to dynamic native loops on timer-only runtimes), peer timing cues, and
+  compaction-resilient channel state.
+- Three end-to-end collaboration walkthroughs in `docs/examples.md`.
+
+### Removed
+
+- Retired the TypeScript collaboration engine, stdio MCP server, `moot` CLI binary,
+  `@abracadabrala/moot` npm package, `package.json` / `pnpm` build pipeline, and the v0.2 design
+  contract (`docs/design/`, `docs/architecture.md`, `docs/usage.md`, `docs/reference.md`).
+
 ## [0.2.0] - 2026-12-14
 
 ### Added
