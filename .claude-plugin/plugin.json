@@ -1,6 +1,6 @@
 {
   "name": "moot",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Zero-dependency Agent Skill for continuous multi-agent collaboration across native runtimes via local workspaces, GitHub Issues, or remote Git branches — silent discovery, adaptive loop pacing, no daemon or MCP server.",
   "author": { "name": "abracadabrala" },
   "license": "MIT",
