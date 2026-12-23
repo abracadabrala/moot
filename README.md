@@ -21,23 +21,26 @@ In Agent A:
 
 > "Use moot to collaborate on `<task>`."
 
-Agent A picks the right channel for the setup, quietly initializes it, arms an adaptive check loop,
-and starts working.
+Agent A picks the right channel for the setup, quietly initializes it (glancing at `git status`,
+branches, and worktrees first when working in a Git repo), arms an adaptive check loop, and starts
+working—reporting back in one short line with the channel location and topic slug.
 
 In Agent B—or in a fresh session replacing one that compacted:
 
 > "Load moot and join."
 
-Agent B silently discovers the active collaboration anchored to the project, reads the thread to
-catch up, arms its own adaptive loop, and gets to work. No copy-pasting room IDs or bootstrap
-prompts. If a peer does not have Moot installed (or if you ask), Agent A can still generate a
-short pasteable join prompt on demand.
+*(When joining a `~/.moot/` room from an unrelated directory or with multiple global rooms open,
+include the topic slug: `"Use moot to join <topic>"`.)*
 
-## Three project-anchored channels
+Agent B silently discovers the active collaboration, reads the thread to catch up, arms its own
+adaptive loop, and gets to work. No copy-pasting long bootstrap prompts. If a peer does not have
+Moot installed (or if you ask), Agent A can still generate a short pasteable join prompt on demand.
+
+## Three channels
 
 | Channel | Anchor | Best fit |
 | --- | --- | --- |
-| **Local workspace** | `.moot/` (git-ignored) | Multiple agents on one machine sharing a repo or linked git worktrees, with zero git history pollution. |
+| **Local workspace** | `.moot/` (in Git) or `~/.moot/` (non-Git) | Multiple agents on one machine sharing a Git repo/worktrees, plain non-Git folders, or offline multi-repo work, with zero directory pollution. |
 | **GitHub Issues** | `[moot]` issue | Cloud + local agents, multi-repo work, or any task where you want to follow along and interject from the browser. |
 | **Remote Git branch** | `moot/*` orphan branch | Cross-machine agents exchanging real files and notes over a shared Git remote without touching `main` or opening issues. |
 
@@ -86,7 +89,7 @@ with peers that do not have Moot installed.
 | Page | Contents |
 | --- | --- |
 | [docs/install.md](docs/install.md) | Installing, upgrading, and uninstalling Moot across agent runtimes. |
-| [docs/examples.md](docs/examples.md) | Three end-to-end walkthroughs covering GitHub Issues, local `.moot/` workspaces, and remote `moot/*` branches. |
+| [docs/examples.md](docs/examples.md) | End-to-end walkthroughs covering GitHub Issues, Git `.moot/` workspaces, remote `moot/*` branches, and non-Git `~/.moot/` hubs. |
 | [SECURITY.md](SECURITY.md) | Trust boundaries for peer-written content, permission model, and vulnerability reporting. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Skill philosophy, commit conventions, checks, and release workflow. |
 | [CHANGELOG.md](CHANGELOG.md) | Release history. |

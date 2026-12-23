@@ -38,7 +38,7 @@ Older Claude Code versions take two steps:
 ```
 
 To pin a specific release, append its git tag to the marketplace source, for example
-`abracadabrala/moot#v0.3.0`.
+`abracadabrala/moot#v0.3.1`.
 
 ## Manual skills folder install
 
@@ -75,8 +75,8 @@ can load the channel and pacing guides on demand.
 - **Skills CLI / manual copy:** delete the installed `moot` directory from your skills folder
   (for example `rm -rf ~/.claude/skills/moot`).
 
-Uninstalling the skill leaves any active collaboration artifacts untouched. Local `.moot/`
-directories, GitHub Issues, and `moot/*` Git branches are ordinary project files, issues, and
+Uninstalling the skill leaves any active collaboration artifacts untouched. Local `.moot/` /
+`~/.moot/` directories, GitHub Issues, and `moot/*` Git branches are ordinary files, issues, and
 branches that you can archive or delete whenever you choose.
 
 ## Working with peers that do not have Moot

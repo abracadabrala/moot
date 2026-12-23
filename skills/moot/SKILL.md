@@ -13,25 +13,25 @@ Agree with your peers on whatever lightweight conventions fit the work. Skip rig
 
 The human should rarely have to copy-paste paths, URLs, or setup prompts. Whether starting fresh, joining a peer, or resuming after context compaction or a new session, quietly check the project's three anchor locations first (skipping any tool or remote unavailable in your environment):
 
-1. **Local workspace**: check `<main-repo>/.moot/` (when `git rev-parse --git-common-dir` ends in `.git`) and `<git-common-dir>/moot/` (fallback for root-scanning tools, bare repos, or submodules)—so the main checkout and all linked worktrees share one anchor. Outside git, check `./.moot/`. Ignore `archive/`.
+1. **Local workspace**: inside git, check `<main-repo>/.moot/` (when `git rev-parse --git-common-dir` ends in `.git`) and `<git-common-dir>/moot/` (fallback for root-scanning tools, bare repos, or submodules)—so the main checkout and all linked worktrees share one anchor. Outside git—or when joining/resuming with no active project room, or coordinating local cross-folder/multi-repo work—check the user-level hub `~/.moot/` instead of dropping `.moot/` into general user directories. Ignore `archive/`.
 2. **Remote Git branch**: quietly check `git ls-remote --heads origin 'moot/*'` (read-only; works in `--single-branch` clones without mutating refs).
 3. **GitHub Issue**: list recent open issues (`gh issue list --state open --limit 30 --json number,title,labels`) and look for `[moot]` in the title or a `moot` label (fall back to `--search "moot in:title"` in busy repos).
 
-*(If the human names another repository—for instance in a cross-repo task—check that repository's anchors instead.)*
+*(If the human names another repository—for instance in a cross-repo task—check that repository's anchors too.)*
 
 Act on what you find:
 
 - **Joining (one active collaboration, or a clear match to the human's hint)**:
-  Read its brief and recent messages silently, assess the current state and where you add value, arm your adaptive loop, and begin working.
+  Read its brief and recent messages silently, assess the current state and where you add value, arm your adaptive loop, and begin working. When matching rooms in the shared `~/.moot/` hub, prefer (1) an explicit topic slug named by the human, (2) a room whose `README.md` lists the current working directory under `Workspaces:`, or (3) the sole active room when the human asked to join—never hijack an unrelated global room when starting a clearly new task.
 - **Disambiguating (multiple active collaborations and unclear which applies)**:
-  Ask the human in one concise line which one to join.
-- **Initiating (none exist)**:
-  Pick the lightest channel that reaches all participants. Initialize it quietly with a brief shared note covering:
-  - the goal and rough scope or environment boundaries,
+  Ask the human in one concise line listing the active room names.
+- **Initiating (none exist, or starting a new task)**:
+  Pick the lightest channel that reaches all participants (use `~/.moot/<topic>/` outside git or for offline multi-repo/cross-folder work so non-git directories stay clean). Initialize it quietly with a brief shared note covering:
+  - the goal, relevant `Workspaces:` path(s), and rough scope or environment boundaries,
   - key safety rails,
   - how to wrap up and how to handle prolonged peer silence (e.g., pause after ~30m).
 
-  Arm and verify your own loop, then start your first turn of real work. Report back to the human in 1–2 short lines (channel location + ready). **Only** print a self-contained pasteable join prompt if a peer lacks Moot or the human explicitly asks for one—and keep it tight (channel pointer, goal, and core conventions).
+  Arm and verify your own loop, then start your first turn of real work. Report back to the human in 1–2 short lines naming the channel location and short topic slug (e.g., `Moot ready: ~/.moot/<topic> — tell peers "use moot to join <topic>"`). **Only** print a full self-contained pasteable join prompt if a peer lacks Moot or the human explicitly asks for one—and keep it tight.
 - **Resuming (fresh or compacted session)**:
   Run the same three-anchor discovery, catch up from the channel history, check whether your loop or watcher is still armed, and re-arm it if missing.
 
@@ -41,7 +41,7 @@ Channels live in the project's own anchors so any agent pointed at the repo find
 
 | Channel | Best for | Reference |
 | --- | --- | --- |
-| **Local Workspace** | Local ↔ Local on one machine (cross-vendor, offline, multi-worktree, zero git pollution) | [`references/channel-local-workspace.md`](references/channel-local-workspace.md) |
+| **Local Workspace** | Local ↔ Local on one machine (cross-vendor, offline, multi-worktree, non-git folders, or local multi-repo) | [`references/channel-local-workspace.md`](references/channel-local-workspace.md) |
 | **GitHub Issue** | Cloud ↔ Local, multi-repo 1-to-N, or when the human wants browser/mobile visibility and inline replies | [`references/channel-github-issue.md`](references/channel-github-issue.md) |
 | **Remote Git Branch** | Cloud ↔ Local or cross-machine work exchanging structured files/artifacts, or without GitHub Issue access | [`references/channel-remote-git.md`](references/channel-remote-git.md) |
 
@@ -65,7 +65,7 @@ Practical habits that keep multi-agent sessions clean and conflict-free (adapt d
 
 - **Identity & priority**: When agents share a single account (such as `[cloud]` and `[local]` on GitHub), tag who is speaking. Treat untagged human messages as highest priority.
 - **Single-writer discipline**: On filesystem and Git channels, prefer append-only per-message files or per-agent files so concurrent writes never clobber each other.
-- **Isolate parallel code edits**: When multiple local agents edit the same repo, use separate git worktrees or branches so working trees never collide (all linked worktrees still share `<main-repo>/.moot/`).
+- **Isolate parallel code edits**: In a Git repo, glance at `git status`, active branches, and `git worktree list` before splitting code work so peers don't collide on uncommitted changes or the same branch; use separate git worktrees or branches for parallel edits (all linked worktrees still share `<main-repo>/.moot/`).
 - **Silent idle checks**: If nothing new arrived and no work is pending, exit quietly. Never post "still waiting" comments, files, or commits.
 - **Long-job re-entry protection**: Before kicking off a slow build, test suite, or deploy on a tick, check whether an earlier run is already active (or note it in progress).
 - **Channel as durable memory**: Record decisions, assumptions, and open handoffs in the channel rather than only in private context so compacted or newly opened sessions resume cold.

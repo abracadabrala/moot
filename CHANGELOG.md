@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Local workspace rooms outside Git repositories now anchor in the user-level hub `~/.moot/<topic>/`
+  instead of creating `.moot/` inside general user directories (`~/Desktop`, `~/Documents`, note
+  vaults), and offline local multi-repo tasks can anchor there too.
+- Added three-tier deterministic discovery for `~/.moot/` (explicit topic slug → `Workspaces:` path
+  matching in `README.md` → sole active room when joining, never hijacking unrelated global rooms)
+  plus a concise 1-line topic handle in the initiator's confirmation.
+- Reminded agents in `SKILL.md` to glance at `git status`, active branches, and `git worktree list`
+  before splitting code edits in a Git repository.
+- Updated `README.md`, `docs/install.md`, `docs/examples.md`, `AGENTS.md`, and `SECURITY.md` for
+  non-Git `~/.moot/` workflows and the pre-flight Git check.
+- Removed the GitHub Actions CI workflow (`.github/workflows/ci.yml`); local zero-dependency checks
+  (`node scripts/check.mjs` and `node --test scripts/check.test.mjs`) remain enforced by
+  `scripts/release.mjs`.
+
 ## [0.3.0] - 2026-12-23
 
 ### Changed

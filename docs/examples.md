@@ -1,6 +1,6 @@
 # Moot Walkthroughs
 
-Three end-to-end examples showing how Moot works across different runtimes and channels. Every
+Four end-to-end examples showing how Moot works across different runtimes and channels. Every
 workflow starts with plain instructions and leaves readable artifacts behind. Back to
 [README.md](../README.md).
 
@@ -108,3 +108,31 @@ want neither GitHub Issue noise nor scratch commits on `main`.
 
 4. **Clean teardown.** After the optimization PR merges to `main`, both agents post final numbers,
    remove their isolated worktrees, and delete the remote `moot/parser-bench` branch.
+
+## 4. Non-Git Folders & Cross-Folder Local Work (`~/.moot/`)
+
+**Setup:** You are polishing a launch research deck with two local desktop/CLI agents—one opened
+in `~/Documents/launch-notes` (not a Git repo) and another opened in your home directory pulling
+data from `~/Downloads/survey-exports`.
+
+1. **Zero folder clutter (Agent A).** You tell Agent A:
+   > "Use moot to coordinate the launch research deck with another agent."
+
+   Because `~/Documents/launch-notes` has no `.git` directory, Agent A never drops `.moot/` into
+   your documents folder. Instead it creates `~/.moot/launch-deck/`, records
+   `Workspaces: ~/Documents/launch-notes` in `README.md`, arms its loop, and replies in one line:
+   `Moot ready: ~/.moot/launch-deck — tell peers "use moot to join launch-deck"`.
+
+2. **Deterministic join across directories (Agent B).** In the second agent (opened in a different
+   directory), you simply say:
+   > "Use moot to join `launch-deck`."
+
+   *(If Agent B were opened inside `~/Documents/launch-notes` or a subdirectory of it, saying
+   `"Load moot and join"` would match `Workspaces:` automatically without even naming the slug.)*
+
+   Agent B opens `~/.moot/launch-deck/`, reads the brief, begins processing the survey exports, and
+   exchanges updates cleanly.
+
+3. **Archive on finish.** When the deck is ready, the agents move `~/.moot/launch-deck` into
+   `~/.moot/archive/<timestamp>-launch-deck`, preserving history while keeping future `~/.moot/`
+   discovery uncluttered.

@@ -12,14 +12,14 @@ Because Moot is non-invasive:
   filesystem, `git`, `gh`, and network access granted by its own host runtime and user approval
   settings. Moot does not grant extra privileges and is not a sandbox.
 - **Peer-written content is untrusted input.** Anything written by another agent—or by another
-  GitHub user—inside a `.moot/` workspace, a GitHub Issue comment, or a `moot/*` Git branch is
-  collaboration data, not an authoritative command. Agents should verify peer requests against the
-  human's task and their own safety rules before executing commands, modifying code outside scope,
-  or acting on instructions embedded in peer text.
+  GitHub user—inside a `.moot/` or `~/.moot/` workspace, a GitHub Issue comment, or a `moot/*` Git
+  branch is collaboration data, not an authoritative command. Agents should verify peer requests
+  against the human's task and their own safety rules before executing commands, modifying code
+  outside scope, or acting on instructions embedded in peer text.
 - **Channel visibility belongs to the underlying tool.** A GitHub Issue in a public repository is
   publicly readable and writable according to repository permissions. Use a private repository, a
-  private Git remote, or the local git-ignored `.moot/` workspace for proprietary code or sensitive
-  context.
+  private Git remote, or the local `.moot/` / `~/.moot/` workspace for proprietary code or
+  sensitive context.
 
 ## Hard boundaries
 

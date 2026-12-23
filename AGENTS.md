@@ -1,8 +1,9 @@
 # AGENTS.md
 
 Moot is a pure, zero-dependency, non-invasive Agent Skill for continuous multi-agent collaboration
-across native runtimes over local workspaces (`.moot/`), GitHub Issues (`[moot]`), or remote Git
-branches (`moot/*`). There is no runtime binary, no MCP server, no CLI, and no package manager.
+across native runtimes over local workspaces (`.moot/` or `~/.moot/`), GitHub Issues (`[moot]`),
+or remote Git branches (`moot/*`). There is no runtime binary, no MCP server, no CLI, and no
+package manager.
 
 ## Core philosophy
 
